@@ -21,6 +21,20 @@ class Settings(BaseSettings):
     TYPESENSE_COLLECTION: str = "produits_prod"
     TYPESENSE_CONNECTION_TIMEOUT: int = 60
 
+    # --- Alimentation Milvus -> Typesense (sync + ingestion) ---
+    # produits_3 contient aussi les fiches scrapees (source == "SITEWEB") dont les
+    # id_produit recouvrent ceux du BO : Typesense n'indexe que le BO.
+    # Vide = aucun filtre (comportement d'avant le 2026-11-30).
+    MILVUS_SOURCE_FILTER: str = 'source == "BO"'
+    # Marge (heures) retranchee a `since` : date_ajout est ecrit a l'heure du
+    # service qui alimente Milvus, `since` arrive du cron PHP Ecritel. L'upsert
+    # est idempotent, le recouvrement est sans effet.
+    SYNC_SINCE_MARGIN_HOURS: float = 12
+    # Garde-fou : au-dela de ce nombre d'orphelins, la sync ne supprime rien et
+    # le signale (lecture Milvus partielle, changement de filtre, grosse purge
+    # a faire volontairement avec vm/delete_orphans.py).
+    SYNC_MAX_ORPHAN_DELETE: int = 50000
+
     # --- OpenSearch (optionnel, pour benchmark) ---
     OPENSEARCH_URL: str = "http://localhost:9200"
     OPENSEARCH_INDEX: str = "produits_hellopro_cam"
