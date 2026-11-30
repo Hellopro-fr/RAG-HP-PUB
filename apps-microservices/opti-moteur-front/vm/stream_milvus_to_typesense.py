@@ -44,6 +44,11 @@ PHASE1_FILTER = os.getenv(
     'chunk_number == 1 and etat in ["Client","Prospect"]',
 )
 
+# Produits BO seulement (2026-11-30), en phase 1 ET en phase 2 : les fiches
+# scrapees (source == "SITEWEB") partagent les id_produit du BO ; la phase 2
+# (`id_produit in [...]`) ramenerait sinon leurs chunks. Vide = tout prendre.
+SOURCE_FILTER = os.getenv("SOURCE_FILTER", 'source == "BO"')
+
 FIELDS = [
     # Identifiants
     "id_produit", "nom_produit", "text",
@@ -152,10 +157,11 @@ def milvus_connect():
 
 def collect_ids(col):
     print(f"\n[PHASE 1] Collecte de {TARGET_UNIQUE} id_produit uniques")
-    print(f"          Filtre: {PHASE1_FILTER}")
+    phase1_expr = f"({PHASE1_FILTER}) and ({SOURCE_FILTER})" if SOURCE_FILTER else PHASE1_FILTER
+    print(f"          Filtre: {phase1_expr}")
     ids = set()
     iterator = col.query_iterator(
-        expr=PHASE1_FILTER,
+        expr=phase1_expr,
         output_fields=["id_produit"],
         batch_size=5000,
         limit=TARGET_UNIQUE * 2,
@@ -195,6 +201,8 @@ def stream_ingest(col, product_ids):
             batch_ids = product_ids[i:i + MILVUS_BATCH_IDS]
             ids_quoted = ",".join(f'"{p}"' for p in batch_ids)
             expr = f'id_produit in [{ids_quoted}]'
+            if SOURCE_FILTER:
+                expr = f'({expr}) and ({SOURCE_FILTER})'
             try:
                 rows = col.query(expr=expr, output_fields=FIELDS, limit=16384)
             except Exception as e:

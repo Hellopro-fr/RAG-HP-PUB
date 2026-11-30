@@ -2,12 +2,22 @@
 """
 ingest_full_milvus.py
 ======================
-Ingestion COMPLÈTE de tous les produits Milvus -> Typesense `produits_prod`.
+Ingestion COMPLÈTE de tous les produits BO de Milvus -> Typesense `produits_prod`.
 
 Différence vs ingest_by_categories.py :
   - Pas besoin de fournir la liste de catégories
-  - Itère sur TOUS les produits Milvus sans filtre catégorie
+  - Itère sur TOUS les produits BO de Milvus sans filtre catégorie
   - Cible produits_prod par défaut (collection prod)
+
+BO seulement (2026-11-30) : `produits_3` contient aussi les fiches scrapées
+(source == "SITEWEB") dont les id_produit recouvrent ceux du BO ; l'id document
+Typesense `{id_produit}_{chunk}` ne porte pas la source, une fiche scrapée
+écraserait le produit BO de même id. SOURCE_FILTER (défaut `source == "BO"`)
+est toujours appliqué, EXTRA_FILTER s'y ajoute. SOURCE_FILTER='' = tout prendre.
+
+Rechargement complet de produits_prod (sur place, Typesense sur GKE : à lancer
+dans le cluster avec les variables du pod) : voir ../REINDEX_BO_ONLY.md.
+La collection cible doit exister (le script ne la crée pas).
 
 Usage :
     cd /home/devhp/RAG-HP-PUB/apps-microservices/opti-moteur-front
@@ -64,7 +74,10 @@ TS_COLLECTION = os.getenv("TS_COLLECTION", "produits_prod")  # PROD par défaut
 TS_BATCH = int(os.getenv("TS_BATCH", "1000"))
 DISK_THRESHOLD_GB = float(os.getenv("DISK_THRESHOLD_GB", "3.0"))
 
-# Filtre optionnel (laisse vide pour tout prendre)
+# Produits BO seulement (cf docstring). Vide = tout prendre (fiches scrapées comprises).
+SOURCE_FILTER = os.getenv("SOURCE_FILTER", 'source == "BO"')
+
+# Filtre optionnel, ajouté à SOURCE_FILTER (laisse vide pour ne rien ajouter)
 EXTRA_FILTER = os.getenv("EXTRA_FILTER", "")
 
 FIELDS = [
@@ -83,6 +96,28 @@ FIELDS = [
 # ========== HELPERS ==========
 def disk_free_gb(path="/"):
     return shutil.disk_usage(path).free / (1024**3)
+
+
+def and_expr(*parts):
+    """Combine des expressions Milvus par `and` en ignorant les vides (None si aucune)."""
+    kept = [p.strip() for p in parts if p and p.strip()]
+    if not kept:
+        return None
+    if len(kept) == 1:
+        return kept[0]
+    return " and ".join(f"({p})" for p in kept)
+
+
+def ts_collection_exists(collection):
+    """True si la collection Typesense existe (même vide). None si Typesense ne répond pas."""
+    try:
+        r = requests.get(
+            f"http://{TS_HOST}:{TS_PORT}/collections/{collection}",
+            headers={"X-TYPESENSE-API-KEY": TS_KEY}, timeout=5,
+        )
+    except Exception:
+        return None
+    return r.status_code == 200
 
 
 def ts_doc_count(collection):
@@ -171,6 +206,7 @@ def main():
     print(f"[INFO] Source      : {MILVUS_COLLECTION}")
     print(f"[INFO] Typesense   : {TS_HOST}:{TS_PORT}")
     print(f"[INFO] Cible coll. : {TS_COLLECTION}")
+    print(f"[INFO] SOURCE_FILTER: {SOURCE_FILTER!r}")
     print(f"[INFO] EXTRA_FILTER: {EXTRA_FILTER!r}")
 
     # Health checks
@@ -180,13 +216,15 @@ def main():
     except Exception as e:
         print(f"[ERREUR] Typesense unreachable: {e}"); sys.exit(1)
 
+    # Pas d'input() ici : le script tourne sous nohup (stdin ferme -> EOFError).
+    exists = ts_collection_exists(TS_COLLECTION)
+    if exists is None:
+        print(f"[ERREUR] Typesense ne repond pas sur /collections/{TS_COLLECTION}"); sys.exit(1)
+    if not exists:
+        print(f"[ERREUR] Collection '{TS_COLLECTION}' inexistante (verifier TS_COLLECTION / TS_HOST).")
+        print(f"         Le script ne cree pas de collection (cf ../REINDEX_BO_ONLY.md).")
+        sys.exit(1)
     docs0 = ts_doc_count(TS_COLLECTION)
-    if docs0 == 0:
-        print(f"[WARN] Collection '{TS_COLLECTION}' vide ou inexistante. La creer d'abord ?")
-        print(f"       Voir scripts/ingest_by_categories.py qui cree la collection si absente.")
-        ans = input("Continuer quand meme ? (o/N) ").strip().lower()
-        if ans not in ("o", "oui", "y", "yes"):
-            sys.exit(1)
 
     # Connexion Milvus
     print(f"[INFO] Connexion Milvus...")
@@ -215,13 +253,14 @@ def main():
         global_ok = 0
         global_err = 0
 
-        # Iteration TOUT Milvus (avec filter optionnel)
+        # Iteration TOUT Milvus BO (+ filtre optionnel)
         # Le query_iterator pagine automatiquement par batch de 500
-        expr = EXTRA_FILTER if EXTRA_FILTER else ""
+        expr = and_expr(SOURCE_FILTER, EXTRA_FILTER)
+        print(f"[INFO] Expression Milvus : {expr!r}")
 
         try:
             iterator = col.query_iterator(
-                expr=expr if expr else None,
+                expr=expr,
                 output_fields=FIELDS,
                 batch_size=500,
             )

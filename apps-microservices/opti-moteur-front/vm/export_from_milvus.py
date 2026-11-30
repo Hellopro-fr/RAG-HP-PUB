@@ -42,6 +42,11 @@ PHASE1_FILTER = os.getenv(
     'chunk_number == 1 and etat in ["Client", "Prospect"]',
 )
 
+# Produits BO seulement (2026-11-30), en phase 1 ET en phase 2 : les fiches
+# scrapees (source == "SITEWEB") partagent les id_produit du BO ; la phase 2
+# (`id_produit in [...]`) ramenerait sinon leurs chunks. Vide = tout prendre.
+SOURCE_FILTER = os.getenv("SOURCE_FILTER", 'source == "BO"')
+
 # Champs a recuperer en Phase 2 (avec embedding)
 PHASE2_FIELDS = [
     "id_produit", "nom_produit", "text", "categorie", "id_categorie",
@@ -81,12 +86,13 @@ def connect():
 def phase1_collect_product_ids(col):
     """Phase 1 : collecte jusqu'a TARGET_UNIQUE_PRODUCTS id_produit uniques."""
     print(f"\n[PHASE 1] Collecte de {TARGET_UNIQUE_PRODUCTS} id_produit uniques")
-    print(f"          Filtre: {PHASE1_FILTER}")
+    phase1_expr = f"({PHASE1_FILTER}) and ({SOURCE_FILTER})" if SOURCE_FILTER else PHASE1_FILTER
+    print(f"          Filtre: {phase1_expr}")
 
     ids_seen = set()
     try:
         iterator = col.query_iterator(
-            expr=PHASE1_FILTER,
+            expr=phase1_expr,
             output_fields=["id_produit"],
             batch_size=5000,
             limit=TARGET_UNIQUE_PRODUCTS * 2,  # marge pour doublons
@@ -136,6 +142,8 @@ def phase2_export_all_chunks(col, product_ids, output_path):
                 # Escape any quotes in ids (shouldn't happen mais au cas ou)
                 ids_quoted = ",".join(f'"{pid}"' for pid in batch_ids)
                 expr = f'id_produit in [{ids_quoted}]'
+                if SOURCE_FILTER:
+                    expr = f'({expr}) and ({SOURCE_FILTER})'
                 try:
                     rows = col.query(
                         expr=expr,
