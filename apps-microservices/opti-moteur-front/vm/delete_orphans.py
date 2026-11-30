@@ -10,7 +10,12 @@ Le script `ingest_full_milvus.py` ne fait que UPSERT, il n'efface jamais.
 Sans ce script, Typesense accumule des "orphelins" au fil du temps.
 
 Stratégie :
-  1. Liste tous les `id` (= "{id_produit}_{chunk_number}") dans Milvus
+  1. Liste tous les `id` (= "{id_produit}_{chunk_number}") des produits BO dans
+     Milvus (SOURCE_FILTER, défaut `source == "BO"`) : Typesense n'indexe que le
+     BO depuis le 2026-11-30. Sans ce filtre, une fiche scrapée de même
+     id_produit masquerait un produit BO supprimé. Sur une collection qui
+     contient encore des fiches scrapées, elles ressortent toutes en orphelins :
+     lancer d'abord en DRY_RUN=1.
   2. Liste tous les `id` dans Typesense
   3. Diff : Typesense - Milvus = orphelins à supprimer
   4. Suppression batch via Typesense API delete_by_filter
@@ -51,6 +56,9 @@ TS_PORT       = os.getenv("TS_PORT", "8108")
 TS_KEY        = os.getenv("TS_API_KEY", "hp_poc_2026")
 TS_COLLECTION = os.getenv("TS_COLLECTION", "produits_prod")
 
+# Produits BO seulement (cf docstring). Vide = tous les produits Milvus.
+SOURCE_FILTER = os.getenv("SOURCE_FILTER", 'source == "BO"')
+
 DRY_RUN = os.getenv("DRY_RUN", "0") == "1"
 DELETE_BATCH_SIZE = int(os.getenv("DELETE_BATCH_SIZE", "100"))
 
@@ -73,8 +81,9 @@ def get_milvus_ids():
     print(f"[OK] Milvus '{MILVUS_COLLECTION}' charge : {col.num_entities} entities")
 
     ids = set()
+    print(f"[INFO] SOURCE_FILTER : {SOURCE_FILTER!r}")
     iterator = col.query_iterator(
-        expr=None,
+        expr=SOURCE_FILTER.strip() or None,
         output_fields=["id_produit", "chunk_number"],
         batch_size=1000,
     )
