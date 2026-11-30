@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # id_produit recouvrent ceux du BO : Typesense n'indexe que le BO.
     # Vide = aucun filtre (comportement d'avant le 2026-11-30).
     MILVUS_SOURCE_FILTER: str = 'source == "BO"'
+    # Fiches scrapees : seule la purge (/sync/purge-scrapes) les lit, pour les
+    # retirer de Typesense.
+    MILVUS_SCRAPED_FILTER: str = 'source == "SITEWEB"'
     # Marge (heures) retranchee a `since` : date_ajout est ecrit a l'heure du
     # service qui alimente Milvus, `since` arrive du cron PHP Ecritel. L'upsert
     # est idempotent, le recouvrement est sans effet.
