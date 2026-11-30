@@ -29,7 +29,8 @@ Constats du 27 et du 30/11/2026, en production :
 |---|---|
 | `app/utils/milvus_filters.py` (nouveau) | Fonctions pures : combinaison de filtres, filtre de date (`date_ajout` ou `date_maj`), marge sur `since`, première image. |
 | `app/services/sync_service.py` | Ne lit que le BO (`MILVUS_SOURCE_FILTER`). Repère les ajouts et les modifications par `date_ajout`, en reculant `since` de `SYNC_SINCE_MARGIN_HOURS`. Calcule les orphelins sur le BO seulement. Au-delà de `max_orphan_delete` orphelins, ne supprime rien et le signale (`ts_orphans_skipped`). |
-| `app/router/sync.py` | Réponse enrichie : `since_effective_iso`, `ts_orphans_found`, `ts_orphans_skipped`. Paramètre facultatif `max_orphan_delete` (0 = compter sans supprimer). |
+| `app/router/sync.py` | Réponse enrichie : `since_effective_iso`, `ts_orphans_found`, `ts_orphans_skipped`. Paramètre facultatif `max_orphan_delete` (0 = compter sans supprimer). Ensuite : route `POST /sync/purge-scrapes` (étape 4), et routes longues en `def` pour ne plus geler le pod pendant la synchro. |
+| `app/services/purge_service.py` (ajout) | Classement des documents Typesense (fiches scrapées seules, collisions, autres orphelins) ; suppression plafonnée et vérifiée ; réécriture des collisions depuis le BO. |
 | `app/services/ingestion_service.py` | Ingestion par catégorie (`/ingest/...`) limitée au BO. `url_images` réduit au premier chemin : Milvus stocke parfois une liste, que le front collerait telle quelle dans l'URL. |
 | `vm/*.py` (5 scripts) | `SOURCE_FILTER` (défaut `source == "BO"`), appliqué aussi à la phase « `id_produit in [...]` ». `ingest_full_milvus.py` ne pose plus de question (plantait sous `nohup`) et vérifie que la collection cible existe. |
 | `site/script/rag/sync_typesense_daily.php` | Repart de la version de production. Affiche les nouveaux compteurs. L'objet du mail signale « ATTENTION … orphelins NON supprimés (plafond) ». La collection reste `produits_prod`. |
@@ -70,8 +71,13 @@ Rôles : relecteur habilité de l'environnement `production` pour approuver le d
      ```
      Le script parcourt tout Milvus sans plafond par catégorie (2 à 4 h). Il appelle Typesense en `http://` : si `TYPESENSE_PROTOCOL` n'est pas `http` dans le pod, l'adapter avant.
    - **Sans accès au cluster**, depuis la VM : `vm/migrate_to_gke.sh` (routes `/ingest/categories/batch`, désormais limitées au BO). Limite : 16 384 lignes Milvus par catégorie ; au-delà, la catégorie est tronquée (3 catégories l'étaient le 22/05).
-4. **Compter, puis supprimer les documents qui ne sont pas des produits BO** (fiches scrapées, morceaux en surplus des collisions, produits BO supprimés) :
-   - comptage sans suppression, depuis la VM :
+4. **Compter, puis supprimer les documents qui ne sont pas des produits BO** (fiches scrapées, morceaux en surplus des collisions, produits BO supprimés).
+   - **Depuis Ecritel, sans accès au cluster (route `POST /sync/purge-scrapes`, ajoutée après la première version de cette procédure)**. Un outil en ligne de commande, hors dépôt, enchaîne les appels par lots, avec le jeton du cron quotidien :
+     1. `compter` : rien ne change. Donne les documents de fiches scrapées à supprimer (id présent en `SITEWEB`, absent du BO), les collisions (id présent dans les deux), les autres orphelins et les produits BO absents.
+     2. `supprimer`, avec `plafond` = le comptage + 5 % : supprime par lots de 100 000 documents. Les autres orphelins restent à la synchro quotidienne. Refus (409, rien de supprimé) si le nombre dépasse le plafond, ou si la lecture des produits BO dans Milvus n'atteint pas 99,5 % de son `count(*)`.
+     3. `reecrire` : réécrit la version BO des documents en collision, par lots de 20 000 produits, avec reprise par `apres_id`. Cette étape remplace l'étape 3 pour le contenu scrapé, mais **pas pour le retard** (produits BO absents ou modifiés depuis mai).
+     Chaque appel recalcule tout (quelques minutes) et traite au plus `lot` éléments ; tout est rejouable. Éviter de lancer vers 20 h (synchro quotidienne).
+   - Variante par `/sync/incremental`, pour compter sans suppression, depuis la VM :
      `curl --max-time 3600 -X POST "$API_INT/sync/incremental" -H "X-Sync-Token: …" -H "Content-Type: application/json" -d '{"delete_orphans": true, "max_orphan_delete": 0}'`
      puis lire `ts_orphans_found` (attendu : de l'ordre du million) et vérifier que `ts_docs_before - ts_orphans_found` est proche du nombre de morceaux annoncé à la fin du journal de l'étape 3 (`[DONE] N chunks ingeres`) ;
    - suppression : le même appel avec `"max_orphan_delete": <ts_orphans_found + 5 %>`. La durée peut atteindre l'heure (environ 10 000 lots de 100 ids), d'où l'appel interne avec un long délai. Autre voie, dans le cluster : `DRY_RUN=1 python3 vm/delete_orphans.py`, puis sans `DRY_RUN`, avec les mêmes variables qu'à l'étape 3.

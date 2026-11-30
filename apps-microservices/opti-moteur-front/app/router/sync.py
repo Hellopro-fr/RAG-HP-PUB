@@ -1,9 +1,10 @@
 """Routes de synchronisation incrementale Milvus -> Typesense."""
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
 from pydantic import BaseModel, Field
 
+from app.services.purge_service import PurgeRefusee, purge_scrapes
 from app.services.sync_service import sync_incremental
 
 
@@ -60,12 +61,17 @@ class SyncResponse(BaseModel):
     response_model=SyncResponse,
     summary="Sync incremental Milvus -> Typesense (cron quotidien Ecritel)",
 )
-async def sync_incremental_endpoint(
+def sync_incremental_endpoint(
     req: SyncRequest,
     x_sync_token: Optional[str] = Header(None, description="Token de securite (header)"),
 ):
     """
     Endpoint appele par le cron PHP Ecritel quotidiennement.
+
+    `def` et non `async def` (2026-11-30) : FastAPI execute alors ce travail
+    long et bloquant (Milvus, Typesense) dans son pool de threads. En
+    `async def`, il bloquait la boucle du pod pendant toute la synchro :
+    plus aucune recherche ni sonde de sante servie par ce pod.
 
     Effet :
       1. Upsert les produits BO de Milvus ajoutes ou mis a jour depuis `since`
@@ -91,6 +97,88 @@ async def sync_incremental_endpoint(
         return SyncResponse(**result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Sync failed: {str(e)}")
+
+
+class PurgeScrapesRequest(BaseModel):
+    etape: Literal["compter", "supprimer", "reecrire"] = Field(
+        "compter",
+        description="compter : rien n'est modifie. supprimer : documents des fiches scrapees "
+                    "(id absent du BO). reecrire : version BO des documents en collision.",
+    )
+    ts_collection: Optional[str] = Field(
+        None, description="Collection Typesense. Default = settings.TYPESENSE_COLLECTION.",
+    )
+    lot: int = Field(
+        100000, ge=1, le=1000000,
+        description="Au plus : documents supprimes (supprimer), produits reecrits (reecrire).",
+    )
+    plafond: Optional[int] = Field(
+        None, ge=0,
+        description="supprimer : obligatoire ; refus si plus de documents sont a supprimer.",
+    )
+    apres_id: Optional[str] = Field(
+        None, description="reecrire : curseur (id_produit) renvoye par l'appel precedent.",
+    )
+
+
+class PurgeScrapesResponse(BaseModel):
+    etape: str
+    ts_collection: str
+    ts_docs_before: int
+    ts_docs_after: int
+    ts_docs: int
+    milvus_bo_docs: int
+    milvus_bo_lignes: int
+    milvus_bo_compte: Optional[int]
+    milvus_bo_complet: bool
+    milvus_scrapes_lignes: int
+    ts_scrapes_seuls: int
+    ts_collisions_docs: int
+    ts_collisions_produits: int
+    ts_autres_orphelins: int
+    bo_absents_ts: int
+    supprimes: int
+    ids_ignores: int
+    restants_a_supprimer: int
+    reecrits_produits: int
+    reecrits_docs: int
+    reecriture_erreurs: int
+    reecriture_lignes_milvus: int
+    prochain_apres_id: Optional[str]
+    restants_a_reecrire: int
+    duree_s: float
+
+
+@router.post(
+    "/purge-scrapes",
+    response_model=PurgeScrapesResponse,
+    summary="Retire de Typesense les fiches scrapees (SITEWEB), par lots",
+)
+def purge_scrapes_endpoint(
+    req: PurgeScrapesRequest,
+    x_sync_token: Optional[str] = Header(None, description="Token de securite (header)"),
+):
+    """
+    Appele par le script Ecritel de purge (en ligne de commande), lot par lot.
+
+    Chaque appel recalcule le classement des documents (aucun etat entre deux
+    appels) et traite au plus `lot` elements. Duree : quelques minutes par appel.
+    409 = garde-fou declenche, rien n'a ete modifie.
+    """
+    if x_sync_token != SYNC_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid or missing X-Sync-Token header")
+    try:
+        return PurgeScrapesResponse(**purge_scrapes(
+            etape=req.etape,
+            ts_collection=req.ts_collection,
+            lot=req.lot,
+            plafond=req.plafond,
+            apres_id=req.apres_id,
+        ))
+    except PurgeRefusee as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Purge failed: {str(e)}")
 
 
 @router.get(

@@ -425,6 +425,18 @@ kubectl rollout restart deployment opti-moteur-front
   nouvelle collection, decision du 30/11/2026) : `REINDEX_BO_ONLY.md`.
 - Fonctions pures : `app/utils/milvus_filters.py` (tests `tests/test_milvus_filters.py`,
   `tests/test_sync_service.py`).
+- **Purge des fiches scrapees : `POST /sync/purge-scrapes`** (`app/services/purge_service.py`,
+  tests `tests/test_purge_service.py`, header `X-Sync-Token`). Classe chaque doc
+  Typesense d'apres les ids Milvus BO et SITEWEB : `compter` (rien ne change),
+  `supprimer` (ids SITEWEB absents du BO ; `plafond` obligatoire, refus 409 si
+  la lecture Milvus BO n'atteint pas 99,5 % du `count(*)`), `reecrire` (ids en
+  collision : upsert de la version BO, curseur `apres_id`). Sans etat : chaque
+  appel recalcule tout et traite au plus `lot` elements ; un script en ligne de
+  commande cote Ecritel enchaine les lots.
+- **Routes longues en `def`, pas `async def`** (`/sync/incremental`,
+  `/sync/purge-scrapes`) : FastAPI les execute dans son pool de threads. En
+  `async def`, le travail bloquant gelait la boucle du pod (recherches et sondes
+  de sante) pendant toute la synchro.
 
 ## Rollback Milvus (procedure d'urgence)
 

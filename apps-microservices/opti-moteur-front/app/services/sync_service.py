@@ -102,33 +102,68 @@ def _ts_export_ids(collection: str) -> set:
     return ids
 
 
+def _ts_delete_ids(collection: str, doc_ids: List[str]) -> int:
+    """Supprime ces documents Typesense par lots de 100 ; renvoie le nombre supprime."""
+    deleted = 0
+    url = _ts_url(f"/collections/{collection}/documents")
+    for i in range(0, len(doc_ids), 100):
+        batch = doc_ids[i:i + 100]
+        filter_expr = f"id:= [{','.join(batch)}]"
+        try:
+            r = requests.delete(
+                url,
+                headers={"X-TYPESENSE-API-KEY": settings.TYPESENSE_API_KEY},
+                params={"filter_by": filter_expr, "batch_size": "100"},
+                timeout=60,
+            )
+            r.raise_for_status()
+            deleted += r.json().get("num_deleted", 0)
+        except Exception as e:
+            logger.warning(f"delete batch err: {e}")
+    return deleted
+
+
+def _milvus_iter_doc_ids(expr: Optional[str]):
+    """Parcourt Milvus et produit l'id document Typesense (id_produit_chunk) de chaque ligne."""
+    col = milvus.get_collection(settings.MILVUS_COLLECTION)
+    iterator = col.query_iterator(
+        expr=expr,
+        output_fields=["id_produit", "chunk_number"],
+        batch_size=2000,
+    )
+    try:
+        while True:
+            try:
+                batch = iterator.next()
+            except StopIteration:
+                break
+            if not batch:
+                break
+            for row in batch:
+                pid = row.get("id_produit")
+                if pid:
+                    yield f"{pid}_{int(row.get('chunk_number', 0) or 0)}"
+    finally:
+        iterator.close()
+
+
+def _milvus_doc_ids(expr: Optional[str]) -> tuple[set, int]:
+    """Ids documents Milvus pour ce filtre, et nombre de lignes lues (doublons compris)."""
+    ids = set()
+    lignes = 0
+    for doc_id in _milvus_iter_doc_ids(expr):
+        ids.add(doc_id)
+        lignes += 1
+    return ids, lignes
+
+
 def _milvus_get_ids() -> set:
     """Retourne le set des ids actuels en Milvus (id_produit_chunk), BO seulement.
 
     Le filtre source compte aussi ici : sans lui, une fiche scrapee de meme
     id_produit masquerait un produit BO supprime, qui resterait dans Typesense.
     """
-    col = milvus.get_collection(settings.MILVUS_COLLECTION)
-    iterator = col.query_iterator(
-        expr=and_expr(settings.MILVUS_SOURCE_FILTER),
-        output_fields=["id_produit", "chunk_number"],
-        batch_size=2000,
-    )
-    ids = set()
-    while True:
-        try:
-            batch = iterator.next()
-        except StopIteration:
-            break
-        if not batch:
-            break
-        for row in batch:
-            pid = row.get("id_produit")
-            ch = int(row.get("chunk_number", 0) or 0)
-            if pid:
-                ids.add(f"{pid}_{ch}")
-    iterator.close()
-    return ids
+    return _milvus_doc_ids(and_expr(settings.MILVUS_SOURCE_FILTER))[0]
 
 
 def _milvus_get_recent(since_iso: str, limit: int = 0) -> List[Dict[str, Any]]:
@@ -257,22 +292,7 @@ def sync_incremental(
             orphans = set()
 
         if orphans:
-            orphan_list = list(orphans)
-            for i in range(0, len(orphan_list), 100):
-                batch = orphan_list[i:i + 100]
-                filter_expr = f"id:= [{','.join(batch)}]"
-                url = _ts_url(f"/collections/{coll}/documents")
-                try:
-                    r = requests.delete(
-                        url,
-                        headers={"X-TYPESENSE-API-KEY": settings.TYPESENSE_API_KEY},
-                        params={"filter_by": filter_expr, "batch_size": "100"},
-                        timeout=60,
-                    )
-                    r.raise_for_status()
-                    deleted += r.json().get("num_deleted", 0)
-                except Exception as e:
-                    logger.warning(f"delete batch err: {e}")
+            deleted = _ts_delete_ids(coll, list(orphans))
 
     docs_after = _ts_doc_count(coll)
     elapsed = time.time() - start
