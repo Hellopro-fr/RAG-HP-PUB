@@ -19,7 +19,8 @@ SYNC_TOKEN = os.getenv("SYNC_TOKEN", "hp_sync_2026_04_30_xZ7q")
 class SyncRequest(BaseModel):
     since: Optional[str] = Field(
         None,
-        description="ISO datetime: filtre date_maj >= since. Default = 24h ago.",
+        description="ISO datetime : produits BO ajoutes ou mis a jour depuis since "
+                    "(date_ajout, moins SYNC_SINCE_MARGIN_HOURS). Default = 24h ago.",
         example="2026-05-04T00:00:00",
     )
     ts_collection: Optional[str] = Field(
@@ -31,15 +32,24 @@ class SyncRequest(BaseModel):
         description="Si True, supprime de Typesense les produits plus en Milvus.",
     )
     batch_size: int = Field(1000, ge=100, le=10000)
+    max_orphan_delete: Optional[int] = Field(
+        None,
+        ge=0,
+        description="Plafond de suppression des orphelins ; au-dela, rien n'est supprime. "
+                    "0 = compter sans supprimer. Default = settings.SYNC_MAX_ORPHAN_DELETE.",
+    )
 
 
 class SyncResponse(BaseModel):
     ts_collection: str
     since_iso: str
+    since_effective_iso: str
     milvus_recent_rows: int
     ts_upserted: int
     ts_upsert_errors: int
+    ts_orphans_found: int
     ts_orphans_deleted: int
+    ts_orphans_skipped: int
     duration_s: float
     ts_docs_before: int
     ts_docs_after: int
@@ -58,8 +68,11 @@ async def sync_incremental_endpoint(
     Endpoint appele par le cron PHP Ecritel quotidiennement.
 
     Effet :
-      1. Upsert les produits Milvus modifies depuis `since` (= NEW + UPDATED)
-      2. Supprime les orphelins Typesense (= DELETED en Milvus)
+      1. Upsert les produits BO de Milvus ajoutes ou mis a jour depuis `since`
+         (= NEW + UPDATED, via date_ajout ; les fiches scrapees SITEWEB sont exclues)
+      2. Supprime les orphelins Typesense (= DELETED en Milvus), sauf s'ils
+         depassent `max_orphan_delete` (alors : aucune suppression, signale dans
+         `ts_orphans_skipped`)
 
     Securite : header `X-Sync-Token` requis.
     Duree typique : 5-30 minutes selon le volume de modifs.
@@ -73,6 +86,7 @@ async def sync_incremental_endpoint(
             ts_collection=req.ts_collection,
             delete_orphans=req.delete_orphans,
             batch_size=req.batch_size,
+            max_orphan_delete=req.max_orphan_delete,
         )
         return SyncResponse(**result)
     except Exception as e:

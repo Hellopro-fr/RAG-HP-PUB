@@ -51,6 +51,11 @@ CATEGORIES_INLINE = os.getenv("CATEGORIES", "")
 #   EXTRA_FILTER='etat == "Client" or (etat == "Pause" and affichage == "Complet")'
 EXTRA_FILTER = os.getenv("EXTRA_FILTER", "")
 
+# Produits BO seulement (2026-11-30) : les fiches scrapees (source == "SITEWEB")
+# partagent les id_produit du BO et ecraseraient leurs docs Typesense.
+# Vide = tout prendre.
+SOURCE_FILTER = os.getenv("SOURCE_FILTER", 'source == "BO"')
+
 # Fetch chunk_number==1 pour avoir un produit unique, ou tous les chunks
 # (1 = ne prend que le premier chunk de chaque produit)
 # (None/vide = tous les chunks)
@@ -259,6 +264,8 @@ def build_expr(categories_subset):
     """Construit l'expression Milvus pour une liste de categories."""
     cats_quoted = ",".join(f'"{c}"' for c in categories_subset)
     expr = f'categorie in [{cats_quoted}]'
+    if SOURCE_FILTER:
+        expr += f' and ({SOURCE_FILTER})'
     if CHUNK_FILTER:
         expr += f' and {CHUNK_FILTER}'
     if EXTRA_FILTER:

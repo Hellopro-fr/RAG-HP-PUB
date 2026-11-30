@@ -402,6 +402,30 @@ kubectl exec -it $POD -- python scripts/compute_idf.py
 kubectl rollout restart deployment opti-moteur-front
 ```
 
+## Alimentation Milvus -> Typesense : BO seulement, date_ajout (2026-11-30)
+
+- **Typesense n'indexe que les produits BO** (`MILVUS_SOURCE_FILTER`, defaut
+  `source == "BO"` ; `SOURCE_FILTER` dans les scripts `vm/`). `produits_3`
+  contient aussi les fiches scrapees (`SITEWEB`) dont les `id_produit` recouvrent
+  ceux du BO : l'id doc `{id_produit}_{chunk}` ne porte pas la source, une fiche
+  scrapee ecrase le produit BO de meme id. Le filtre vaut aussi pour le calcul
+  des orphelins.
+- **Nouveautes et MAJ reperees par `date_ajout`**, pas `date_maj` : common-utils
+  remet `date_maj` a None a chaque ecriture (100 % des lignes vides au
+  30/11/2026). `since` est recule de `SYNC_SINCE_MARGIN_HOURS` (12 h).
+- **Purge des orphelins plafonnee** (`SYNC_MAX_ORPHAN_DELETE`, 50 000) : au-dela,
+  rien n'est supprime et `ts_orphans_skipped` le signale (mail du cron).
+- `max_orphan_delete=0` sur `/sync/incremental` = compter les orphelins sans
+  rien supprimer.
+- Typesense tourne sur GKE, joignable seulement via ce service (ou depuis le
+  cluster). Deploiement GKE = branche `prod` uniquement
+  (`.github/workflows/deploy-gke-opti-moteur-front.yml` : push sur prod ->
+  approbation `production` -> build, set image, rollout) ; un merge dans
+  `features/poc` ne deploie rien. Nettoyage sur place de `produits_prod` (pas de
+  nouvelle collection, decision du 30/11/2026) : `REINDEX_BO_ONLY.md`.
+- Fonctions pures : `app/utils/milvus_filters.py` (tests `tests/test_milvus_filters.py`,
+  `tests/test_sync_service.py`).
+
 ## Rollback Milvus (procedure d'urgence)
 
 Depuis 2026-05-22, le pipeline hybride (Solr V2 + Typesense) est le **defaut**
