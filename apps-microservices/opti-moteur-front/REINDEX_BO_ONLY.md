@@ -8,7 +8,7 @@ Branche : `fix/typesense-bo-only-sync`. Registre d'origine côté Marketplace : 
 
 - **Typesense** tourne sur GKE. Il n'est pas joignable directement depuis la VM ni depuis Ecritel : on y accède par le service Python `opti-moteur-front`, déployé sur le même cluster. Adresse interne `http://10.0.1.240:8570`, publique `https://api.hellopro.eu/optimoteur-service` (voir `vm/RUNBOOK_INGESTION_GKE_2026-05-22.md`).
 - **Le code en production correspond à `features/poc`** : les 20 routes publiées par `/openapi.json` et la réponse de `/sync/incremental` sont celles du code.
-- **Aucun workflow GitHub ne construit ni ne déploie ce service.** Fusionner la branche ne change rien en production : l'image GKE est reconstruite et déployée à la main par le DevOps.
+- **Le déploiement GKE passe par la branche `prod`** : workflow `.github/workflows/deploy-gke-opti-moteur-front.yml`, présent sur `prod` seulement. Un push sur `prod` qui touche `apps-microservices/opti-moteur-front/**` lance le job « Approbation production » (environnement GitHub `production`, relecteurs obligatoires). Après approbation viennent la construction de l'image, `kubectl set image`, le rollout, et un `rollout undo` en cas d'échec. Fusionner dans `features/poc` ne déploie rien. Le workflow conseille d'éviter d'approuver vers 19 h UTC.
 - L'image contient tout le dossier du service, `vm/` compris (`COPY apps-microservices/opti-moteur-front .`). Les scripts `vm/` peuvent donc tourner dans le cluster, avec les variables d'environnement du pod.
 
 ## Pourquoi
@@ -51,12 +51,12 @@ Dès la synchro de 20 h :
 
 ## Procédure (sur place, collection `produits_prod`)
 
-Rôles : DevOps pour la sauvegarde Typesense, la reconstruction de l'image, le déploiement GKE et l'exécution dans le cluster ; développeur front pour l'upload FTP du PHP (après sauvegarde du fichier en place).
+Rôles : relecteur habilité de l'environnement `production` pour approuver le déploiement ; DevOps pour la sauvegarde Typesense et l'exécution dans le cluster ; développeur front pour l'upload FTP du PHP (après sauvegarde du fichier en place).
 
 `$API_INT` = `http://10.0.1.240:8570` (depuis la VM) ; `$API` = `https://api.hellopro.eu/optimoteur-service`. Les jetons ne sont pas recopiés ici.
 
-0. **Sauvegarde de Typesense (retour arrière).** Le nettoyage modifie la collection servie. C'est la seule voie de retour : prendre un instantané avant l'étape 2, soit `POST /operations/snapshot?snapshot_path=...` sur Typesense, soit un instantané du disque persistant du pod.
-1. **Déployer le service** : reconstruire l'image depuis la branche (une fois fusionnée), puis `rollout`. Aucun changement d'environnement.
+0. **Sauvegarde de Typesense (retour arrière).** Le nettoyage modifie la collection servie. C'est la seule voie de retour : prendre un instantané avant l'étape 3, soit `POST /operations/snapshot?snapshot_path=...` sur Typesense, soit un instantané du disque persistant du pod.
+1. **Déployer le service** : fusionner la PR vers `prod`, puis approuver le job « Approbation production » du workflow `deploy-gke-opti-moteur-front`. Aucun changement d'environnement. Ce déploiement seul est sans risque pour les données, grâce au plafond des orphelins.
 2. **Uploader `site/script/rag/sync_typesense_daily.php`** dans `/script/rag/` sur Ecritel. Facultatif mais conseillé (alerte dans l'objet du mail) ; l'ordre avec l'étape 1 est indifférent.
 3. **Recharger tous les produits BO dans `produits_prod`** (upsert : les documents écrasés par une fiche scrapée retrouvent le contenu BO, et les ~211 000 produits manquants entrent). Le site continue d'être servi pendant ce temps.
    - **Recommandé**, dans le cluster (Job ponctuel avec la même image, ou `kubectl exec` dans un pod `opti-moteur-front` ; un `rollout` en cours de route l'interromprait, mais une relance reprend sans dommage) :
