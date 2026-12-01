@@ -31,6 +31,12 @@ _SERVICE_ROOT = Path(__file__).resolve().parent.parent.parent
 _SCRIPT_PATH = _SERVICE_ROOT / "scripts" / "compute_idf.py"
 _OUT_PATH = _SERVICE_ROOT / "app" / "data" / "idf_nom_produit.json"
 
+# Delai maximal de compute_idf.py. Mesure du 01/12/2026 : l'export Typesense
+# avance a ~1 300 docs/s, soit ~17 min pour 1,3 M docs et ~26 min pour 2 M.
+# L'ancien delai de 900 s coupait le calcul avant l'ecriture du fichier :
+# l'IDF en place n'etait alors jamais remplace.
+IDF_TIMEOUT_S = 3600
+
 
 # Etat global (suivi des regenerations)
 _lock = Lock()
@@ -48,15 +54,24 @@ _state: Dict[str, Any] = {
 }
 
 
+def _texte(sortie: Any) -> str:
+    """Sortie de subprocess (str, bytes ou None) en texte."""
+    if not sortie:
+        return ""
+    if isinstance(sortie, bytes):
+        return sortie.decode("utf-8", errors="replace")
+    return str(sortie)
+
+
 def regenerate_idf_sync(collection: Optional[str] = None,
-                        timeout_s: int = 900,
+                        timeout_s: int = IDF_TIMEOUT_S,
                         limit: int = 0) -> Dict[str, Any]:
     """
     Lance compute_idf.py en subprocess (bloquant).
 
     Args:
         collection: collection Typesense source (default = settings.TYPESENSE_COLLECTION).
-        timeout_s: timeout du subprocess (default 15 min, large pour 5M+ docs).
+        timeout_s: timeout du subprocess (default IDF_TIMEOUT_S, 1 h).
         limit: si > 0, tronque l'export Typesense a N docs (test rapide).
                Par loi de Zipf, 500000 docs couvrent >95% du vocab utile.
 
@@ -94,8 +109,10 @@ def regenerate_idf_sync(collection: Optional[str] = None,
         duration = (datetime.now(timezone.utc) - t0).total_seconds()
         # En cas de timeout, garder les vrais logs Python (jusqu'au kill)
         # plus le message TIMEOUT prefixe pour identifier la cause.
-        stdout_captured = (e.stdout or "")[-1800:] if e.stdout else ""
-        stderr_captured = (e.stderr or "")[-1800:] if e.stderr else ""
+        # TimeoutExpired renvoie des bytes meme avec text=True : sans decodage,
+        # le statut affichait b'...\n...' sur une seule ligne.
+        stdout_captured = _texte(e.stdout)[-1800:]
+        stderr_captured = _texte(e.stderr)[-1800:]
         return {
             "status": "error",
             "returncode": -1,

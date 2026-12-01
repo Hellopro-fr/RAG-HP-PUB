@@ -154,7 +154,8 @@ def admin_compute_idf(
                Par loi de Zipf, 500000 docs couvrent >95% du vocab utile.
 
     Securite : header `X-Admin-Token` requis.
-    Duree typique : 2-5 min sur 2M docs (sans limit), 30-60s avec limit=500000.
+    Duree mesuree (01/12/2026) : l'export avance a ~1 300 docs/s, soit
+    ~17 min pour 1,3 M docs sans limit ; coupure a idf_service.IDF_TIMEOUT_S (1 h).
     Pour suivre l'avancement : `GET /admin/compute-idf/status`.
 
     A appeler :
