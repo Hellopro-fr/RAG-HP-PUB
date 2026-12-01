@@ -137,3 +137,10 @@ test('isTechnicalFailureMethod() splits on "+" — a technical part anywhere win
     assert.equal(DetectionLangueClient.isTechnicalFailureMethod('direct_match+langHtml+nlp_confirmed'), false);
     assert.equal(DetectionLangueClient.isTechnicalFailureMethod('langHtml+nlp_confirmed+variant_rescue'), false);
 });
+
+test("isDescriptionForeignMethod: A727 suffix recognised by split membership", () => {
+    assert.equal(DetectionLangueClient.isDescriptionForeignMethod("langHtml+nlp_confirmed+description_foreign"), true);
+    assert.equal(DetectionLangueClient.isDescriptionForeignMethod("description_foreign"), true);
+    assert.equal(DetectionLangueClient.isDescriptionForeignMethod("langHtml+nlp_confirmed"), false);
+    assert.equal(DetectionLangueClient.isDescriptionForeignMethod(""), false);
+});

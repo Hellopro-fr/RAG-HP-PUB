@@ -245,6 +245,19 @@ export class DetectionLangueClient {
     }
 
     /**
+     * A727 — true when the language service rejected an otherwise-French page because its
+     * product description (first long block after <h1) is in another language: suffix
+     * `description_foreign` on the accepted method (`langHtml+nlp_confirmed+description_foreign`).
+     * A linguistic verdict on ONE page, not on the site: the caller still follows its links,
+     * does not store it, and in update mode deletes it outside the circuit-breaker counters.
+     * Split membership, like isTechnicalFailureMethod.
+     */
+    static isDescriptionForeignMethod(method: string): boolean {
+        if (!method) return false;
+        return method.split("+").includes("description_foreign");
+    }
+
+    /**
      * Extract the language query parameter from a URL.
      * Used for session-based i18n sites where the homepage has ?lang=fr
      * (method: pattern_match_query) but internal pages don't carry the param.

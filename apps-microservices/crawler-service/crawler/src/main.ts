@@ -1343,6 +1343,9 @@ const gracefulShutdown = async (reason: string, exitCode: number = 0) => {
     // branches), and deliberately NOT folded into `errors`. Name must stay byte-identical to
     // the increment in routes.ts — statNameParity.test.ts pins that.
     const verdict_unavailable = await readStat("verdict_unavailable");
+    // A727 : pages rejetées pour description produit étrangère (non stockées, liens suivis).
+    // Nom identique à l'incrément de routes.ts — statNameParity.test.ts l'épingle.
+    const description_foreign = await readStat("description_foreign");
     const filtered_duplicate = await readStat("filtered_duplicate");
     const filtered_pdf = await readStat("filtered_pdf");
     const dropped_cb = await readStat("dropped_cb");
@@ -1382,6 +1385,7 @@ const gracefulShutdown = async (reason: string, exitCode: number = 0) => {
         ...(context.nonHtmlPrefix ? { filtered_nonhtml } : {}),
         filtered_nonfr,
         verdict_unavailable,
+        description_foreign,
         filtered_duplicate,
         filtered_pdf,
         dropped_cb,

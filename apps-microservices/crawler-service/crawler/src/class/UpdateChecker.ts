@@ -15,6 +15,8 @@ export interface CheckUrlResult {
     url: string;
     source: string;
     reason?: string;
+    /** A727 : précision du motif (ex. 'description_foreign'), ignorée par le BO, qui ne lit que reason. */
+    detail?: string;
     destination?: string;
     /** Provenance du verdict : 'bo_known' (URL injectée par le BO, A312) ; absent pour les voies natives. */
     origin?: string;
@@ -236,6 +238,7 @@ export class UpdateChecker {
      * @param source - The origin source of the URL (dataset / request_queue / request_url / discovered)
      * @param httpStatus - HTTP response status code
      * @param isFrenchContent - Whether the page content is French (from DomainFR)
+     * @param descriptionForeign - A727: the page was rejected only because its product description is foreign
      */
     async checkUrl(
         originalUrl: string,
@@ -243,6 +246,7 @@ export class UpdateChecker {
         source: string,
         httpStatus: number,
         isFrenchContent: boolean,
+        descriptionForeign: boolean = false,
     ): Promise<CheckUrlResult> {
         // PushedSet guard — if a prior attempt already emitted for this URL,
         // skip all side effects (writeJsonl + statsManager.increment).
@@ -418,6 +422,27 @@ export class UpdateChecker {
                     await this.statsManager.increment("accounted");
                 }
                 return { action: 'confirmed', url: originalUrl, source };
+            } else if (descriptionForeign) {
+                // A727 : description produit étrangère sur une page jugée française. La fiche
+                // sort avec le motif `not_eligible`, le seul motif 2xx que le BO retient : son
+                // filtre de suppression (filtrer_suppressions_gone) ne garde que http_error_404,
+                // http_error_410 et not_eligible. `detail` précise le motif ; le BO l'ignore.
+                // Aucun compteur `errors` ni `not_eligible` : `errors` nourrit le verdict de
+                // santé (combiné) et `not_eligible` le disjoncteur (0,5), dont le déclenchement
+                // verrouille le domaine côté BO. Compteur propre : `description_foreign`, écrit
+                // par routes.ts.
+                const result: CheckUrlResult = {
+                    action: 'deleted',
+                    url: originalUrl,
+                    source,
+                    reason: 'not_eligible',
+                    detail: 'description_foreign',
+                };
+                await this.writeJsonl(UpdateChecker.DELETED_FILE, result);
+                if (match === 'exact') {
+                    await this.statsManager.increment("accounted");
+                }
+                return result;
             } else {
                 // No longer eligible → mark as deleted
                 await this.statsManager.increment("errors");
@@ -476,6 +501,7 @@ export class UpdateChecker {
                     source: data.source,
                     action: data.action,
                     reason: data.reason || undefined,
+                    detail: data.detail || undefined,
                     destination: data.destination || undefined,
                     origin: data.origin || undefined,
                     timestamp: new Date().toISOString(),

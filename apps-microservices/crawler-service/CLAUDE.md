@@ -927,6 +927,17 @@ Spec (exit 10 + the counter): `docs/superpowers/specs/2026-08-14-crawler-detecti
 Plan (exit 10 + the counter): `docs/superpowers/plans/2026-08-14-crawler-detection-outage-visible.md`.
 Audit (findings A and B): `docs/superpowers/references/2026-07-29-crawler-detection-seam-audit.md`.
 
+## Foreign product description (A727, 2026-11-27)
+
+api-detection-langue-fr rejects an otherwise-French internal page whose first long block after `<h1` is in another language: `ok=false`, method `<method>+description_foreign` (service CLAUDE.md § « Description-language post-filter »). `DetectionLangueClient.isDescriptionForeignMethod()` recognises it (split membership). The crawler then:
+
+- **follows the page's links** (`isEnqueuingLinks = true`, user decision 2026-11-27 — an English series page leads to product pages), but **does not store it**: no `routerDefaultHandler`, no `new_urls`, no `seenBases` entry (its `?param` variants are visited and judged themselves);
+- increments **`description_foreign`** (not `filtered_nonfr`, which the BO reads as a whole-site `not_french`), shipped in `_callback_payload.json`; `statNameParity.test.ts` pins the spelling;
+- in update mode calls `checkUrl(..., false, true)`: a dataset URL becomes `deleted` with reason **`not_eligible`** and **`detail: "description_foreign"`** — the BO deletion filter keeps only `http_error_404`, `http_error_410` and `not_eligible` (any other reason would leave the fiche active) and ignores `detail`. Only `accounted` is credited — **never the `errors` nor `not_eligible` counters**, because `errors` feeds the combined health verdict and `not_eligible` the 0.5 breaker whose trip locks the domain BO-side (moba-automation.fr would sit at 73 %). `detail` is written only when set, so native lines keep their keys (`UpdateChecker.boKnown.test.ts` pins them). A `bo_known` page keeps its own path (`bo_known_deleted`).
+- auto-detection: a `description_foreign` answer stores the domain method like `ok=true`; the page is re-judged right after with that method and takes the branch above.
+
+⚠ Deploy this crawler **before or with** the service: an old crawler reads the suffixed `ok=false` as non-French (`filtered_nonfr`, `nfr-` row, `not_eligible` in update mode).
+
 ## Detection Backpressure (Auto-Adjusting Concurrency + Handler-Timeout Alignment)
 
 The default handler awaits a per-page detection call (~94% of handler time on
