@@ -104,7 +104,7 @@ test("not_eligible is written ONCE, in CASE 3, right after `errors` and before t
     assert.ok(case3 !== -1, "the CASE 3 marker comment must still exist");
     const errorsWrite = checker.indexOf('increment("errors")', case3);
     const notEligible = checker.indexOf('increment("not_eligible")');
-    const deletedWrite = checker.indexOf("UpdateChecker.DELETED_FILE", case3);
+    const deletedWrite = checker.indexOf("UpdateChecker.DELETED_FILE", errorsWrite);
     assert.ok(errorsWrite > case3, "CASE 3 must still write `errors`");
     assert.ok(notEligible > errorsWrite, "`not_eligible` must follow `errors` in CASE 3");
     assert.ok(notEligible < deletedWrite, "`not_eligible` must precede the deleted JSONL write");

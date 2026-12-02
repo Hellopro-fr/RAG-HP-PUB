@@ -620,6 +620,9 @@ router.addDefaultHandler(
             const isMainSite = matchesMainSite(request.url, site);
             let frenchDetectionMethod: string | Error;
             let isEnqueuingLinks = false;
+            // A727 : page rejetée seulement pour sa description étrangère — liens suivis,
+            // pas de stockage, suppression en MAJ hors disjoncteur.
+            let descriptionForeign = false;
             // No technical failure may increment `filtered_nonfr`, write to `nfr-{domain}`,
             // or call `updateChecker.checkUrl`.
             //
@@ -900,7 +903,10 @@ router.addDefaultHandler(
                         _detectMethod = autoCheck.method;
                         _detectOk = autoCheck.ok;
 
-                        if (autoCheck.ok) {
+                        // A727 : une description étrangère est un verdict sur la PAGE, pas sur le
+                        // site — la méthode du domaine se mémorise comme pour ok=true ; la page est
+                        // rejugée juste après avec cette méthode et prend la branche dédiée.
+                        if (autoCheck.ok || DetectionLangueClient.isDescriptionForeignMethod(autoCheck.method)) {
                             const primaryMethod = DetectionLangueClient.extractPrimaryMethod(autoCheck.method);
                             if (primaryMethod) {
                                 methodOrError = manageFrenchDetectionMethod(targetDomain as string, primaryMethod);
@@ -981,6 +987,11 @@ router.addDefaultHandler(
 
                             if (detectResult.ok) {
                                 isEnqueuingLinks = true;
+                            } else if (DetectionLangueClient.isDescriptionForeignMethod(detectResult.method)) {
+                                // A727 : décision user 2026-11-27 — la page ouvre encore ses liens
+                                // (une page de série anglaise mène à des fiches) mais n'est pas stockée.
+                                descriptionForeign = true;
+                                isEnqueuingLinks = true;
                             } else if (DetectionLangueClient.isTechnicalFailureMethod(detectResult.method)) {
                                 // Same invariant as the homepage gate: an internal page whose
                                 // detect failed technically has no verdict either. Internal
@@ -1003,6 +1014,9 @@ router.addDefaultHandler(
 
             if (isEnqueuingLinks) {
                 // === VALIDATED CONTENT BLOCK ===
+                if (descriptionForeign && context.statsManager && source !== BO_KNOWN_SOURCE) {
+                    await context.statsManager.increment("description_foreign");
+                }
                 
                 // --- UPDATE MODE: Delegate to UpdateChecker ---
                 if (context.updateChecker && source) {
@@ -1012,7 +1026,8 @@ router.addDefaultHandler(
                         request.loadedUrl,
                         source,
                         httpStatus,
-                        true // Page is French (since isEnqueuingLinks = true)
+                        !descriptionForeign, // French unless only the description is foreign (A727)
+                        descriptionForeign
                     );
                     log.info(`[UpdateChecker] ${result.action}: ${result.url} (${result.reason || ''})`);
                     // A312 D7 : une page bo_known n'est vérifiée que pour son verdict — ni facettes,
@@ -1020,7 +1035,7 @@ router.addDefaultHandler(
                     if (source === BO_KNOWN_SOURCE) {
                         return;
                     }
-                } else if (context.dedupManager && !isExisting) {
+                } else if (context.dedupManager && !isExisting && !descriptionForeign) {
                     // Legacy: Count as NEW URL only if not existing AND passed validation
                     if (context.statsManager) {
                         await context.statsManager.increment("new_urls");
@@ -1113,7 +1128,8 @@ router.addDefaultHandler(
                     if (storagePath) maybeDefaultDiezAtCeiling(storagePath);
                 }
 
-                await routerDefaultHandler(
+                // A727 : description étrangère ⇒ pas d'écriture dataset (la page n'est pas une fiche).
+                if (!descriptionForeign) await routerDefaultHandler(
                     request,
                     requestQueue,
                     url,
@@ -1126,7 +1142,9 @@ router.addDefaultHandler(
                 // `url` is the final stored+counted identity for every page pushed to the
                 // dataset (just above), so the very next discovered link naming the same
                 // base with an extra param is caught even within the same crawl.
-                if (QM_FACET_ENABLED) context.seenBases.add(baseKeyAbsent(url));
+                // A727 : une page non stockée n'est pas une base « vue » — ses variantes ?param
+                // seront visitées et jugées elles-mêmes, jamais déclarées doublons d'une non-fiche.
+                if (QM_FACET_ENABLED && !descriptionForeign) context.seenBases.add(baseKeyAbsent(url));
 
                 // --- PRE-BATCH DEDUP: Extract links, batch-check Redis, build local Set ---
                 // CRITICAL: transformRequestFunction MUST be synchronous (Crawlee API contract).

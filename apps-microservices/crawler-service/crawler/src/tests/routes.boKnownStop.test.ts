@@ -44,7 +44,7 @@ function assertGuardBefore(argMarker: string, sideEffects: string[]) {
 }
 
 test('I1 French branch: bo_known returns after its verdict, before facets, routerDefaultHandler and enqueueLinks', () => {
-    assertGuardBefore('true // Page is French', [
+    assertGuardBefore('!descriptionForeign, // French unless', [
         'const facetUrl =',
         'await routerDefaultHandler(',
         'await enqueueLinks({',

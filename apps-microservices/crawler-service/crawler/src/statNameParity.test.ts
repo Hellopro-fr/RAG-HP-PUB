@@ -202,3 +202,14 @@ test("generateUpdateReport: not_eligible reaches report.metrics and its threshol
         "report.thresholds.max_not_eligible_rate — the threshold that decided a not_eligible stop",
     );
 });
+
+test("description_foreign: routes.ts increments the name main.ts reads and ships (A727)", () => {
+    const routes = src("routes.ts");
+    const main = src("main.ts");
+    assert.ok(routes.includes('increment("description_foreign")'),
+        'routes.ts must increment "description_foreign"');
+    assert.ok(main.includes('readStat("description_foreign")'),
+        'main.ts must readStat("description_foreign")');
+    assert.match(main, /^\s*description_foreign,\s*$/m,
+        "main.ts must put description_foreign in the webhook payload");
+});
