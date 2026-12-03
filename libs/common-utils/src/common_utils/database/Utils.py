@@ -29,3 +29,21 @@ class Utils:
     @staticmethod
     def sanitize_record(record: dict) -> dict:
         return {k: Utils._sanitize_value(v) for k, v in record.items()}
+
+    @staticmethod
+    def read_oldest_date_ajout(collection, expr: str, logger) -> str:
+        """Oldest non-empty `date_ajout` of the rows `expr` selects, "" if none.
+
+        For DELETE + INSERT updates: read before the delete, it is put back on the
+        re-inserted rows. A failed read does not block the update: "" lets the
+        insert stamp "now" (the previous behaviour).
+        """
+        try:
+            rows = collection.query(
+                expr=expr, output_fields=["date_ajout"], consistency_level="Strong"
+            )
+        except Exception as e:
+            logger.warning(f"date_ajout unreadable for {expr}, falling back to now: {e!r}")
+            return ""
+        dates = [row.get("date_ajout") for row in rows if row.get("date_ajout")]
+        return min(dates) if dates else ""
