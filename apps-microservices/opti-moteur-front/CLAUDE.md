@@ -418,9 +418,11 @@ kubectl rollout restart deployment opti-moteur-front
 - `max_orphan_delete=0` sur `/sync/incremental` = compter les orphelins sans
   rien supprimer.
 - Typesense tourne sur GKE, joignable seulement via ce service (ou depuis le
-  cluster) ; aucun workflow GitHub ne deploie ce service (image GKE reconstruite
-  a la main). Nettoyage sur place de `produits_prod` (pas de nouvelle
-  collection, decision du 30/11/2026) : `REINDEX_BO_ONLY.md`.
+  cluster). Deploiement GKE = branche `prod` uniquement
+  (`.github/workflows/deploy-gke-opti-moteur-front.yml` : push sur prod ->
+  approbation `production` -> build, set image, rollout) ; un merge dans
+  `features/poc` ne deploie rien. Nettoyage sur place de `produits_prod` (pas de
+  nouvelle collection, decision du 30/11/2026) : `REINDEX_BO_ONLY.md`.
 - Fonctions pures : `app/utils/milvus_filters.py` (tests `tests/test_milvus_filters.py`,
   `tests/test_sync_service.py`).
 
