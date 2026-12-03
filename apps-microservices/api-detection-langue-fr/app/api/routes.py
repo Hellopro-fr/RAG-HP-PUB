@@ -29,6 +29,7 @@ from app.core.inflight_dedup import InflightDedup
 from app.core.metrics import VALIDATION_VERDICTS, HOMEPAGE_FALLBACK_TRIGGERED, ADMISSION_REJECTED, INFLIGHT_REQUESTS, VARIANT_RESCUE_OUTCOME, PASS2_RETRY_SKIPPED_BUDGET
 from app.services.redirect_tracker import fetch_html, _generate_url_variants
 from app.services.language_detector import detect_challenge_page
+from app.services.description_language import DESCRIPTION_FOREIGN_SUFFIX, foreign_description
 from app.services.page_validator import (
     validate as validate_page,
     ValidationVerdict,
@@ -611,6 +612,23 @@ async def _detect_single_url(
         validate_alternatives=validate_alternatives,
     )
     result = await detector.check_page_if_french(html_content, mode)
+
+    # [4ter] A727 — description étrangère sur une page jugée française dans son
+    # ensemble (gabarit français qui dilue le texte). Pages internes du crawler
+    # seulement : HTML fourni ET mode simple. Le crawler reconnaît le suffixe
+    # (DetectionLangueClient.isDescriptionForeignMethod) : page non stockée, liens
+    # suivis, suppression en MAJ hors disjoncteur.
+    if (html_was_provided and mode == DetectionMode.SIMPLE and result.ok
+            and settings.DESCRIPTION_LANG_CHECK_ENABLED):
+        foreign = foreign_description(html_content)
+        if foreign:
+            lang, confidence = foreign
+            result = result.model_copy(update={
+                "ok": False,
+                "method": f"{result.method}+{DESCRIPTION_FOREIGN_SUFFIX}",
+                "confidence": confidence,
+                "error": f"Description produit en {lang} ({confidence:.0%})",
+            })
 
     if stub_target_used and not result.analyzed_url:
         result.analyzed_url = stub_target_used
