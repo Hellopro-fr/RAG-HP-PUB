@@ -1,0 +1,379 @@
+{
+  "societe_url": {
+    "database_id": 1,
+    "description": "URLs de site web d'une société du BO (base edgb2b). 1 ligne = une URL rattachée à une société ; une société peut en avoir plusieurs (au 2026-12-04 : 66 813 lignes pour 60 001 sociétés, 54 939 en ont 1, jusqu'à 25). Aucun drapeau « site principal » exposé. Jointures : id_societe_su = societe.id_societe = societe_fournisseur.id_societe_sf ; domaine_su sert au rapprochement par valeur avec les domaines scrapés (domaine_scrapping_produit_ia.domaine_dspi, base hellopro_ia).",
+    "primary_key": "id_societe_url",
+    "default_order_by": "id_societe_su DESC",
+    "rows": null,
+    "columns": {
+      "id_societe_su": {
+        "type": "int",
+        "desc": "Id de la société (societe.id_societe). NON unique : plusieurs lignes par société. 16 lignes à 0 (orphelines). Écrivains : qualification et ajout rapide de société (BO/admin/clients/ajax_trait_ajout_qualification.php:97, ajout_rapide_ajax.php:343), webhook Zoho Accounts qui pose le site principal ET le site secondaire (FRONT/partenaires_externes/zoho/webhook_type/webhook_accounts.php:2852-2876), réplication d'une fiche scrapée vers le BO (scrapping_produit_ia/ajax/ajax_replication_fiche_to_bo.php:551), réception des prospects (pipeline_auto/reception_prospectable.php:434), SocieteInfo/Kaspr."
+      },
+      "url_su": {
+        "type": "varchar(255)",
+        "desc": "URL saisie telle quelle : avec ou sans schéma (39 362 commencent par http), avec ou sans www, parfois un chemin. ⚠ Champ libre : environ 120 lignes contiennent une adresse postale ou un code postal au lieu d'un site (ex. « 20 rue du Général Leclerc », « 31000 »). ⚠ L'écran du scraping IA (ajax_update_societe.php:86) réécrit url_su de TOUTES les lignes de la société sans recalculer domaine_su : les deux colonnes peuvent diverger. Index sur les 5 premiers caractères seulement : filtrer plutôt par domaine_su."
+      },
+      "domaine_su": {
+        "type": "varchar(255)",
+        "desc": "Domaine extrait de url_su par l'écrivain (extraction_multi_domaine / recupere_domaine) : sans schéma ni www, ex. « porte-menus.fr ». Clé de rapprochement avec les domaines scrapés. ⚠ Au 2026-12-04 : 117 valeurs commencent par « . » (extraction ratée sur une adresse postale), 49 commencent encore par « www. », 2 vides ; 156 couples (société, domaine) en double (332 lignes) ⇒ utiliser DISTINCT. Lecteurs : moteur d'éligibilité (BO/admin/api_apify/moteur_eligibilite.php:1061), recrutement fournisseur (FRONT/hellopro_fr/recrutement_fournisseur.php:271), pipelines RAG produits."
+      }
+    },
+    "relations": [
+      {"colonne": "id_societe_su", "cible": "societe.id_societe", "type": "N lignes par société"},
+      {"colonne": "domaine_su", "cible": "domaine_scrapping_produit_ia.domaine_dspi (base 10)", "type": "rapprochement par valeur, pas de clé étrangère"}
+    ],
+    "notes": "Colonnes de la table NON exposées au MCP : id_societe_url (clé primaire auto, ne pas la sélectionner) et title_su (titre de la page d'accueil). Accents : les textes sont stockés doublement encodés ; le MCP affiche « GÃ©nÃ©ral ». Texte réel : CONVERT(CAST(CONVERT(url_su USING latin1) AS BINARY) USING utf8mb4) (vérifié le 2026-12-04 sur id_societe_su 3086879). Comptes mesurés le 2026-12-04."
+  },
+  "societe_fournisseur": {
+    "database_id": 1,
+    "description": "Volet fournisseur d'une société du BO : 1 ligne = 1 société fournisseur (id_societe_sf unique). Porte le modèle commercial, la suppression logique et le lien vers Zoho CRM. Toujours filtrer est_supprime = 0 pour les fournisseurs vivants. Au 2026-12-04 : 239 661 actifs, 154 199 supprimés. Les autres colonnes de la table (pack, informations commerciales) ne sont pas exposées.",
+    "primary_key": "id_societe_fournisseur",
+    "default_order_by": "id_societe_sf DESC",
+    "rows": null,
+    "columns": {
+      "id_societe_sf": {
+        "type": "bigint",
+        "desc": "Id de la société (societe.id_societe), UNIQUE : une ligne par société. Clé de jointure avec societe_url.id_societe_su, mhp_vendeur.id_societe_mv, mhp_beneficiaire_effectif.id_societe_mbe."
+      },
+      "est_supprime": {
+        "type": "tinyint(1)",
+        "desc": "Suppression logique : 1 = fournisseur supprimé, 0 = actif (défaut). Posé à 1 notamment par la fusion de sociétés (BO/admin/clients/ajax_form_fusion_societe.php:463) et par la suppression du compte dans Zoho (FRONT/partenaires_externes/zoho/webhook_type/webhook_accounts.php:2197-2200, qui vide aussi id_zoho_sf). Lu par presque toutes les requêtes fournisseurs (ex. moteur_eligibilite.php:1258, « SF.est_supprime = 0 »). ⚠ Nom générique : dans une jointure, préfixer par l'alias de cette table."
+      },
+      "business_model_sf": {
+        "type": "int",
+        "desc": "Modèle commercial : 1 = Annuaire, 2 = HelloDevis, 3 = Comparateur (redirection), 0 = non renseigné (défaut). Libellés : BO/admin/clients/ajout_qualification.php:177. Actifs au 2026-12-04 : 0 → 163 964, 1 → 68 482, 2 → 5 385, 3 → 1 830. ⚠ 0 n'est pas « Annuaire » : la plupart des écrans BO ne retiennent que business_model_sf = 1. Écrit à la qualification (ajax_trait_ajout_qualification.php:451, :645) et à l'ajout rapide (ajout_rapide_ajax.php:629)."
+      },
+      "id_zoho_sf": {
+        "type": "varchar(255)",
+        "desc": "Id du compte (module Accounts) dans Zoho CRM, ex. « 611243000001363561 » ; NULL si la société n'est pas dans Zoho (181 302 actifs sur 239 661 au 2026-12-04). Écrit par la synchronisation Zoho (BO/fichiers_communs_bo_front/partenaires_externes/zoho/class/Records.php:366, BO/script/partenaires_externes/zoho/script_coherence_accounts_zoho.php:2284) et l'identification de prospects SocieteInfo ; remis à NULL quand le compte Zoho est supprimé (webhook_accounts.php:2199). Utilisable avec les outils ZohoCRM du MCP."
+      }
+    },
+    "relations": [
+      {"colonne": "id_societe_sf", "cible": "societe.id_societe", "type": "1-1"},
+      {"colonne": "id_zoho_sf", "cible": "Zoho CRM, module Accounts (id)", "type": "référence externe"}
+    ],
+    "notes": "Clé primaire réelle id_societe_fournisseur NON exposée : utiliser id_societe_sf (unique). Comptes mesurés le 2026-12-04 (393 860 lignes)."
+  },
+  "mhp_litige": {
+    "database_id": 1,
+    "description": "Litiges de la marketplace Hellopro (MHP) : 1 ligne = un litige ouvert par un acheteur sur une commande. 80 lignes, de 2021-01 à 2026-08. Créé par l'API (BO/api/v1/class/Litigation.php:1603, statut 4), puis piloté par les actions submit, refuse, accept, mediation et cancel de la même classe, et par le remboursement Stripe (statut 21, Litigation.php:2101). Lu par l'API (Litigation.php, Order.php, History.php, Invoice.php) et le webhook Stripe (BO/mhp/stripe/webhook.php:711).",
+    "primary_key": "id_mhp_litige",
+    "default_order_by": "date_realisation_ltg DESC",
+    "rows": null,
+    "columns": {
+      "id_mhp_litige": {
+        "type": "bigint",
+        "desc": "Identifiant du litige (PK, auto-incrément)."
+      },
+      "statut_ltg": {
+        "type": "tinyint",
+        "desc": "Statut du litige = mhp_statut_litige.id_mhp_statut_litige (table de libellés NON exposée au MCP). Sens déduit des transitions de Litigation.php, à confirmer par les libellés : 4 = litige créé, en attente du vendeur ; 6 = refusé par le vendeur ; 16 = contre-proposition du vendeur ; 17 = contre-proposition acceptée ; 18 = contre-proposition refusée ; 1 = médiation demandée (depuis 6, 16 ou 18) ; 10 = proposition de l'opérateur, puis 11 et 14 = acceptée, 12 = refusée ; 7 puis 8 = acceptée ; 19 = clôturé par l'opérateur ; 20 = clôturé (annulé) par l'acheteur ; 21 = remboursé via Stripe. Statuts « accepté, remboursement dû » : 8, 14, 17, 21 (Order.php:2351). D'autres codes (2, 3, 5, 9, 13, 15) existent dans les libellés. Valeurs présentes au 2026-12-04 : 17 (43), 20 (23), 14 (6), 19 (6), 21 (2)."
+      },
+      "date_realisation_ltg": {
+        "type": "datetime",
+        "desc": "Date de création du litige (NOW() à l'insertion, heure du serveur MySQL). Toujours remplie."
+      },
+      "date_maj_ltg": {
+        "type": "datetime",
+        "desc": "Date de la dernière action (soumission, refus, acceptation, médiation, clôture), heure serveur. ⚠ Le remboursement Stripe (statut 21) ne la met PAS à jour : la date de fin réelle est date_cloture_ltg, non exposée. Nullable (aucun NULL au 2026-12-04)."
+      },
+      "est_cloture_ltg": {
+        "type": "tinyint(1)",
+        "desc": "⚠ PIÈGE : ce n'est PAS l'indicateur « litige terminé ». Vaut 1 seulement après l'action cancel (statuts 19 ou 20, Litigation.php:1486). Un litige accepté (14, 17) ou remboursé (21) reste à 0 ; le code lit etat_ltg = 2 (non exposé). Au 2026-12-04 : 18 litiges au statut 17 et 6 au statut 14 ont 0 ; 31 litiges au statut 17 d'avant 2022-08 ont 1 (ancien code). Pour les litiges terminés, filtrer sur statut_ltg (8, 14, 17, 19, 20, 21). Lu par History.php:824."
+      },
+      "est_retourner": {
+        "type": "tinyint(1)",
+        "desc": "1 = le produit doit être retourné (case « returned_product » saisie avec une proposition, Litigation.php:792, :878, :920) ; 0 sinon. Exposé par l'API sous le nom returned_product (Litigation.php:366). 5 litiges à 1 au 2026-12-04."
+      }
+    },
+    "relations": [
+      {"colonne": "statut_ltg", "cible": "mhp_statut_litige.id_mhp_statut_litige", "type": "N-1, table non exposée"}
+    ],
+    "notes": "Colonnes NON exposées : acheteur (id_acheteur_ltg), vendeur (id_vendeur_ltg), commande (id_mhp_commande_ltg), raison, montants, commentaires, etat_ltg (1 ouvert, 2 clôturé), date_cloture_ltg, id_refund_stripe_ml, opérateur. Comptes mesurés le 2026-12-04."
+  },
+  "depart_manuel_ia": {
+    "database_id": 10,
+    "description": "Départs « au manuel » décidés par les automates du pipeline de scraping (chantier A679) : 1 ligne = un domaine rendu à l'opérateur par un automate, avec un code motif. Écrite UNIQUEMENT par part_au_manuel() (BO/admin/repertoire_test/moulinettes_interne/scrapping_produit_ia/fonctions/pipeline_auto/part_au_manuel.php, fonction part_au_manuel_marquer). Un départ est ACTIF si date_sortie_dmi IS NULL ET statut_depart_dmi = statut_dspi actuel du domaine : c'est la règle que lisent le badge « Manuel : motif » des files de travail (fonctions/fonctions_files_travail.php:372-376) et le récapitulatif quotidien (BO/script/chatgpt/script_recap_manuel.php:244-246). Table neuve : premières lignes le 2026-12-02 (drapeau A679_PART_AU_MANUEL_ENABLED, ou domaines de test).",
+    "primary_key": "id_depart_manuel_ia",
+    "default_order_by": "date_depart_dmi DESC",
+    "rows": null,
+    "columns": {
+      "id_depart_manuel_ia": {
+        "type": "int unsigned",
+        "desc": "Identifiant du départ (PK, auto-incrément)."
+      },
+      "id_domaine_scrapping_produit_ia": {
+        "type": "int",
+        "desc": "Domaine concerné = domaine_scrapping_produit_ia.id_domaine_scrapping_produit_ia. Plusieurs lignes par domaine possibles : un nouveau départ ferme le précédent (raison nouveau_depart), donc au plus une ligne ouverte par domaine."
+      },
+      "motif_dmi": {
+        "type": "varchar(30)",
+        "desc": "Code motif, liste fermée part_au_manuel_motifs() : porte, aucune_fiche, dataset, llm, heure_pleine, filtres_operateur, ecart_moteur, moins_de_5_fiches, fiche_retiree, pages_liste, pris_en_main, renvoi_manuel, selecteurs_operateur, meme_echec, selecteur_absent, selecteur_douteux, selecteur_propose, extraction_vide, validation_maj, echec_technique, erreur. hors_liste = code inconnu reçu, recopié en tête de detail_dmi. Libellés dans le même fichier (ex. porte = « Le POC ne retrouve pas ses propres verdicts »). Au 2026-12-04 : porte (3), selecteur_douteux (1)."
+      },
+      "detail_dmi": {
+        "type": "varchar(255)",
+        "desc": "Précision libre de l'automate, coupée à 255 octets ; NULL si vide. Ex. « porte : 25/30, 0 manquee(s), 5 en trop ». ⚠ Accents doublement encodés : le MCP affiche « en Ã©chec » ; texte réel par CONVERT(CAST(CONVERT(detail_dmi USING latin1) AS BINARY) USING utf8mb4) (vérifié le 2026-12-04 sur la ligne 8). Un LIKE avec accent sur la valeur brute ne trouve rien."
+      },
+      "statut_depart_dmi": {
+        "type": "tinyint",
+        "desc": "statut_dspi du domaine relu au moment du départ (2 à 7). Sert à la règle d'activité : dès qu'un opérateur change le statut du domaine, le départ n'est plus actif, même si date_sortie_dmi est encore NULL."
+      },
+      "origine_dmi": {
+        "type": "varchar(40)",
+        "desc": "Automate appelant, coupé à 40 caractères. Valeurs vues au 2026-12-04 : automate_statut_2, automate_statut_7, validation_auto."
+      },
+      "date_depart_dmi": {
+        "type": "datetime",
+        "desc": "Date du départ (NOW(), heure du serveur MySQL)."
+      },
+      "date_sortie_dmi": {
+        "type": "datetime",
+        "desc": "NULL tant que le départ n'est pas fermé. Fermé par un nouveau départ du même domaine (part_au_manuel_marquer) ou par le récapitulatif quotidien quand le statut du domaine a changé (script_recap_manuel.php:199-202). ⚠ NULL ne suffit pas à dire « actif » : le récapitulatif ne ferme qu'à son passage, comparer aussi statut_depart_dmi au statut_dspi courant."
+      },
+      "raison_sortie_dmi": {
+        "type": "varchar(20)",
+        "desc": "Raison de la fermeture : nouveau_depart ou statut_change ; NULL si le départ est ouvert."
+      }
+    },
+    "relations": [
+      {"colonne": "id_domaine_scrapping_produit_ia", "cible": "domaine_scrapping_produit_ia.id_domaine_scrapping_produit_ia", "type": "N-1"}
+    ],
+    "notes": "Requête des départs actifs : JOIN domaine_scrapping_produit_ia D ON D.id_domaine_scrapping_produit_ia = M.id_domaine_scrapping_produit_ia WHERE M.date_sortie_dmi IS NULL AND M.statut_depart_dmi = D.statut_dspi. Chaque départ écrit aussi une ligne d'historique (historique_action_utilisateur_scrapping_ia, id_action_hausi = 49, administrateur 2352 « script »). Comptes mesurés le 2026-12-04 (4 lignes)."
+  },
+  "controle_echantillon_domaine": {
+    "database_id": 10,
+    "description": "Contrôles par échantillon d'un domaine scrapé avant son passage au statut 13 (envoi au RAG), écran A679 · 2.1 (BO/admin/repertoire_test/moulinettes_interne/scrapping_produit_ia/controle_echantillon.php). 1 ligne = un contrôle d'un domaine au statut 6 : tirage reproductible de 10 fiches (ou toutes si moins), jugées dans controle_echantillon_fiche, puis décision. Plusieurs contrôles par domaine possibles, au plus un en_cours (verrou GET_LOCK par domaine). Écrite et lue par fonctions/fonctions_controle_echantillon.php (a679_ce_creer_controle :235, a679_ce_cloturer :305, historique :505, export CSV :550). Table neuve : 1re ligne le 2026-12-02 (drapeau A679_CONTROLE_ECHANTILLON_ENABLED, ou domaines de test).",
+    "primary_key": "id_controle_echantillon_domaine",
+    "default_order_by": "id_controle_echantillon_domaine DESC",
+    "rows": null,
+    "columns": {
+      "id_controle_echantillon_domaine": {
+        "type": "int unsigned",
+        "desc": "Identifiant du contrôle (PK, auto-incrément) = controle_echantillon_fiche.id_ced_cef."
+      },
+      "id_domaine_ced": {
+        "type": "int",
+        "desc": "Domaine contrôlé = domaine_scrapping_produit_ia.id_domaine_scrapping_produit_ia."
+      },
+      "graine_ced": {
+        "type": "char(16)",
+        "desc": "Graine du tirage, 16 caractères hexadécimaux minuscules (random_bytes). Ordre des fiches = tri par sha256(graine|id_sfpi) (a679_ce_ordre_tirage) : permet de rejouer le même tirage."
+      },
+      "taille_ced": {
+        "type": "tinyint unsigned",
+        "desc": "Objectif fixé à l'ouverture : min(10, nombre de fiches du domaine). ⚠ Le nombre de fiches tirées peut dépasser taille_ced : chaque fiche jugée « Pas une fiche produit » fait tirer une fiche de remplacement."
+      },
+      "statut_ced": {
+        "type": "enum",
+        "desc": "en_cours (défaut) | valide | non_valide | incomplet. Règle (a679_ce_etat_domaine, fonctions_controle_echantillon_pure.php:252) : une fiche pas_ok ⇒ non_valide ; objectif de vraies fiches (ok + acceptable) atteint ⇒ valide ; tirage épuisé avec au moins 5 vraies fiches ⇒ valide, sinon incomplet ; domaine sans fiche ⇒ incomplet. ⚠ Écrit seulement à la clôture confirmée (a679_ce_cloturer) : la ligne reste en_cours tant que le contrôleur n'a pas confirmé, même si toutes les fiches sont jugées."
+      },
+      "decision_ced": {
+        "type": "enum",
+        "desc": "NULL tant qu'en_cours. statut_13 = échantillon validé, domaine passé au 13 (aussi posé par a679_ce_reparer quand le domaine est déjà au 13) | renvoi_selecteurs = non_valide, renvoi 38 vers la file Sélecteurs, le domaine reste au 6 | renvoi_qualification = incomplet, renvoi 37 vers la file Qualification | refus_a661 = échantillon validé mais passage au 13 refusé par la garde A661 « fiches vides » (statut_ced = valide)."
+      },
+      "id_admin_ouverture_ced": {
+        "type": "int unsigned",
+        "desc": "Utilisateur BO qui a ouvert le contrôle ($_SESSION user_bo, table administrateur du BO, base 1)."
+      },
+      "date_ouverture_ced": {
+        "type": "datetime",
+        "desc": "Date d'ouverture (NOW(), heure du serveur MySQL)."
+      },
+      "id_admin_decision_ced": {
+        "type": "int unsigned",
+        "desc": "Utilisateur BO qui a confirmé la décision ; NULL tant qu'en_cours."
+      },
+      "date_decision_ced": {
+        "type": "datetime",
+        "desc": "Date de la décision ; NULL tant qu'en_cours."
+      }
+    },
+    "relations": [
+      {"colonne": "id_domaine_ced", "cible": "domaine_scrapping_produit_ia.id_domaine_scrapping_produit_ia", "type": "N-1"},
+      {"colonne": "id_controle_echantillon_domaine", "cible": "controle_echantillon_fiche.id_ced_cef", "type": "1-N"}
+    ],
+    "notes": "DDL : BO/admin/repertoire_test/moulinettes_rindra/script_divers/ponctuel/a679/script_migration_create_controle_echantillon.php. Comptes mesurés le 2026-12-04 (1 ligne, en_cours)."
+  },
+  "controle_echantillon_fiche": {
+    "database_id": 10,
+    "description": "Fiches tirées dans un contrôle par échantillon (A679 · 2.1) et leur jugement : 1 ligne = une fiche produit scrapée (scrapping_fiche_produit_ia) dans un contrôle (controle_echantillon_domaine). Unicité (id_ced_cef, id_sfpi_cef). La ligne est insérée au tirage avec seulement id_ced_cef, id_sfpi_cef et rang_cef (INSERT IGNORE, a679_ce_inserer_fiches, fonctions_controle_echantillon.php:212) ; les autres colonnes restent NULL jusqu'au jugement, qui les réécrit toutes (a679_ce_enregistrer_fiche :284). Quatre champs jugés : titre, description, prix, images, chacun avec un état, un type et une note.",
+    "primary_key": "id_controle_echantillon_fiche",
+    "default_order_by": "id_ced_cef DESC, rang_cef",
+    "rows": null,
+    "columns": {
+      "id_controle_echantillon_fiche": {
+        "type": "int unsigned",
+        "desc": "Identifiant (PK, auto-incrément)."
+      },
+      "id_ced_cef": {
+        "type": "int unsigned",
+        "desc": "Contrôle = controle_echantillon_domaine.id_controle_echantillon_domaine."
+      },
+      "id_sfpi_cef": {
+        "type": "int",
+        "desc": "Fiche jugée = scrapping_fiche_produit_ia.id_scrapping_fiche_produit_ia. Titre, description, prix et image se lisent dans cette table, ils ne sont pas copiés ici."
+      },
+      "rang_cef": {
+        "type": "tinyint unsigned",
+        "desc": "Ordre dans le tirage, à partir de 1 (255 au plus). Les rangs au-delà de taille_ced sont des fiches de remplacement."
+      },
+      "titre_etat_cef": {
+        "type": "enum",
+        "desc": "État du titre : acceptable | erreur ; NULL = fiche pas encore jugée."
+      },
+      "titre_type_cef": {
+        "type": "varchar(40)",
+        "desc": "Type d'erreur du titre (ou remarque si l'état est acceptable), liste fixe a679_ce_types() : titre_tronque, titre_autre_produit, titre_marque_site, titre_reference_manquante, titre_caracteres_parasites, titre_vide. NULL ou vide si aucun."
+      },
+      "titre_note_cef": {
+        "type": "varchar(255)",
+        "desc": "Note libre facultative du contrôleur sur le titre ; NULL si aucune."
+      },
+      "description_etat_cef": {
+        "type": "enum",
+        "desc": "État de la description : acceptable | erreur ; NULL = pas encore jugée."
+      },
+      "description_type_cef": {
+        "type": "varchar(40)",
+        "desc": "Type d'erreur ou de remarque : description_incomplete, description_autre_produit, description_balises_html, description_texte_double, description_mentions_commerciales, description_vide. NULL ou vide si aucun."
+      },
+      "description_note_cef": {
+        "type": "varchar(255)",
+        "desc": "Note libre facultative sur la description ; NULL si aucune."
+      },
+      "prix_etat_cef": {
+        "type": "enum",
+        "desc": "État du prix : acceptable | erreur ; NULL = pas encore jugé."
+      },
+      "prix_type_cef": {
+        "type": "varchar(40)",
+        "desc": "Type d'erreur ou de remarque : prix_errone, prix_barre, prix_autre_variante, prix_ht_ttc_inverses, prix_devise_incorrecte, prix_absent. NULL ou vide si aucun."
+      },
+      "prix_note_cef": {
+        "type": "varchar(255)",
+        "desc": "Note libre facultative sur le prix ; NULL si aucune."
+      },
+      "images_etat_cef": {
+        "type": "enum",
+        "desc": "État des images : acceptable | erreur ; NULL = pas encore jugées."
+      },
+      "images_type_cef": {
+        "type": "varchar(40)",
+        "desc": "Type d'erreur ou de remarque : images_autre_produit, images_manquante, images_logo_generique, images_resolution_insuffisante, images_inaccessible, images_doublon. NULL ou vide si aucun."
+      },
+      "images_note_cef": {
+        "type": "varchar(255)",
+        "desc": "Note libre facultative sur les images ; NULL si aucune. Les 4 colonnes *_note_cef ont été ajoutées après coup (script_migration_alter_controle_echantillon_notes.php)."
+      },
+      "images_signalees_cef": {
+        "type": "varchar(255)",
+        "desc": "Rangs des images signalées, séparés par « | », ex. « 1|3 » ; NULL si aucune."
+      },
+      "verdict_cef": {
+        "type": "enum",
+        "desc": "Verdict de la fiche : ok | acceptable | pas_ok | pas_fiche (= « Pas une fiche produit » : ne compte ni pour ni contre, une autre fiche est tirée) ; NULL = pas encore jugée. Un champ en erreur impose pas_ok (ou pas_fiche). Une seule fiche pas_ok rend le contrôle non_valide."
+      },
+      "commentaire_cef": {
+        "type": "text",
+        "desc": "Commentaire libre du contrôleur ; NULL si aucun."
+      },
+      "id_admin_cef": {
+        "type": "int unsigned",
+        "desc": "Utilisateur BO qui a jugé la fiche ($_SESSION user_bo, table administrateur du BO) ; NULL tant que non jugée."
+      },
+      "date_controle_cef": {
+        "type": "datetime",
+        "desc": "Date du dernier enregistrement du jugement (NOW() à chaque enregistrement, heure serveur) ; NULL tant que non jugée."
+      }
+    },
+    "relations": [
+      {"colonne": "id_ced_cef", "cible": "controle_echantillon_domaine.id_controle_echantillon_domaine", "type": "N-1"},
+      {"colonne": "id_sfpi_cef", "cible": "scrapping_fiche_produit_ia.id_scrapping_fiche_produit_ia", "type": "N-1"}
+    ],
+    "notes": "Fiches jugées : WHERE verdict_cef IS NOT NULL. Accents des notes et commentaires : sans doute doublement encodés comme detail_dmi de depart_manuel_ia (même lien vers la base IA) ; non mesuré, aucune note ni commentaire au 2026-12-04. Comptes mesurés le 2026-12-04 : 10 lignes, 2 jugées (ok)."
+  },
+  "mhp_beneficiaire_effectif": {
+    "database_id": 1,
+    "description": "Représentants légaux et bénéficiaires effectifs (KYC) des vendeurs de la marketplace MHP, synchronisés avec les « persons » de leur compte Stripe Connect. 1 ligne = une personne d'une société vendeuse. Écrite et lue par BO/api/v1/class/Companies.php. L'identité de la personne (nom, prénom, e-mail, téléphone, date de naissance, nationalité, adresse) est dans des colonnes NON exposées (données personnelles).",
+    "primary_key": "id_mhp_beneficiaire_effectif",
+    "default_order_by": "id_mhp_beneficiaire_effectif DESC",
+    "rows": null,
+    "columns": {
+      "id_mhp_beneficiaire_effectif": {
+        "type": "int",
+        "desc": "Identifiant de la personne (PK, auto-incrément)."
+      },
+      "id_societe_mbe": {
+        "type": "int",
+        "desc": "Société vendeuse (societe.id_societe = mhp_vendeur.id_societe_mv). Plusieurs lignes par société. Pas d'index."
+      },
+      "est_representant_legal_mbe": {
+        "type": "int",
+        "desc": "1 = représentant légal de la société (lu par Companies.php:1058) ; 0 sinon. Peut valoir 1 en même temps que est_beneficiaire_effectif_mbe."
+      },
+      "est_beneficiaire_effectif_mbe": {
+        "type": "int",
+        "desc": "1 = bénéficiaire effectif (détenteur de parts, « owner » chez Stripe) ; 0 sinon."
+      },
+      "statut_mbe": {
+        "type": "varchar(250)",
+        "desc": "Statut de vérification Stripe de la personne. Code actuel (Companies.php:1378-1388) : INCOMPLETE (Stripe unverified), VALIDATION_ASKED (pending), VALIDATED (verified) ; Companies.php:1935 force aussi VALIDATED. ⚠ CASSE MIXTE : des lignes anciennes portent validated, incomplete, validation_asked en minuscules (écrivain absent du code actuel) ⇒ comparer sur UPPER(statut_mbe). NULL = jamais relevé (7 lignes au 2026-12-04)."
+      },
+      "id_person_stripe_mbe": {
+        "type": "varchar(255)",
+        "desc": "Id de la personne chez Stripe (préfixe person_), posé à l'envoi vers Stripe (Companies.php:1290, :1317, :1924). NULL ou vide si jamais envoyée : 44 lignes au 2026-12-04, surtout des bénéficiaires effectifs en VALIDATION_ASKED."
+      }
+    },
+    "relations": [
+      {"colonne": "id_societe_mbe", "cible": "mhp_vendeur.id_societe_mv", "type": "N-1"}
+    ],
+    "notes": "Comptes mesurés le 2026-12-04 (96 lignes)."
+  },
+  "mhp_vendeur": {
+    "database_id": 1,
+    "description": "Vendeurs de la marketplace MHP : 1 ligne = une société vendeuse (id_societe_mv unique). Porte le statut KYC et le relevé quotidien de l'état du compte Stripe Connect. Au 2026-12-04 : 1 320 lignes, dont 1 218 sans compte Stripe et 102 avec. Les autres colonnes (livraison, paiement, CGV, date_debut_statut_stripe_mv) ne sont pas exposées.",
+    "primary_key": "id_mhp_vendeur",
+    "default_order_by": "id_societe_mv DESC",
+    "rows": null,
+    "columns": {
+      "id_societe_mv": {
+        "type": "int",
+        "desc": "Id de la société (societe.id_societe), UNIQUE. Jointure avec societe_fournisseur.id_societe_sf et mhp_beneficiaire_effectif.id_societe_mbe."
+      },
+      "statut_kyc_mv": {
+        "type": "tinyint(1)",
+        "desc": "Statut KYC du vendeur, codes hérités d'Uppler (BO/mhp/uppler/maj_statut_kyc_liv_paiment_cgpv_vendeur.php:101-125) : 0 empty, 1 pending (en cours de vérification), 2 ready, 3 submit, 4 accepté, 5 refusé, 6 cancel, 7 close. Recalculé depuis Stripe par BO/script/mhp/script_maj_mhp_vendeur.php:396-404 : 4 si Stripe ne réclame aucune pièce, sinon 5. Aussi écrit par le webhook Zoho Accounts (webhook_accounts.php:2844). Lu par le flux Google Shopping (script_generation_flux_google_shopping.php:100, statut_kyc_mv = 4). Au 2026-12-04 : 0 → 1 211, 1 → 1, 3 → 2, 4 → 26, 5 → 80."
+      },
+      "id_vendeur_stripe_mv": {
+        "type": "varchar(255)",
+        "desc": "Id du compte Stripe Connect (préfixe acct_). Posé à la création du compte (BO/api/v1/class/Companies.php:3307), par le webhook Stripe (BO/mhp/stripe/webhook.php:563) et par script_maj_mhp_vendeur.php:558. NULL ou vide = pas de compte Stripe (1 218 lignes) : les colonnes *_stripe_mv sont alors toutes NULL."
+      },
+      "statut_stripe_mv": {
+        "type": "tinyint",
+        "desc": "Verdict Stripe du compte (A654, BO/mhp/fonctions/stripe_verdict_compte.php) : 1 = bloqué (disabled_reason présent, virements désactivés, ou pièces en retard past_due), 0 = sain, NULL = jamais relevé. Écrit par le relevé quotidien BO/script/mhp/script_coherence_vendeur.php (vers 03:01, heure serveur). Lu par l'écran BO/admin/mhp/mhp_statut_vendeurs.php et l'onglet KYC du compte vendeur (BO/mon_compte_hp). Au 2026-12-04 : 83 à 1, 19 à 0."
+      },
+      "raison_statut_stripe_mv": {
+        "type": "varchar(255)",
+        "desc": "Motif du blocage si statut_stripe_mv = 1 : disabled_reason de Stripe (ex. « requirements.past_due »), sinon « payouts_disabled », sinon « past_due: » suivi des pièces ; coupé à 255 octets. NULL si statut 0."
+      },
+      "date_releve_stripe_mv": {
+        "type": "datetime",
+        "desc": "Date du dernier relevé Stripe (NOW() à chaque passage du script, heure serveur), même si rien n'a changé. Le début du statut courant est dans date_debut_statut_stripe_mv, non exposée."
+      },
+      "echeance_stripe_mv": {
+        "type": "datetime",
+        "desc": "requirements.current_deadline de Stripe : date limite pour fournir les pièces ; NULL si aucune. ⚠ Peut être passée (ex. 2026-07-27 relevée le 2026-12-04) : l'échéance est dépassée et le compte reste bloqué."
+      },
+      "exigences_stripe_mv": {
+        "type": "text",
+        "desc": "JSON des pièces réclamées par Stripe (A694) : objet à trois listes past_due, currently_due, eventually_due de clés Stripe (ex. company.tax_id, representative.dob.day, external_account). Lire avec JSON_EXTRACT ou JSON_LENGTH. NULL si jamais relevé ; rempli pour les 102 comptes relevés, sains compris."
+      }
+    },
+    "relations": [
+      {"colonne": "id_societe_mv", "cible": "societe.id_societe", "type": "1-1"},
+      {"colonne": "id_societe_mv", "cible": "mhp_beneficiaire_effectif.id_societe_mbe", "type": "1-N"}
+    ],
+    "notes": "Clé primaire réelle id_mhp_vendeur NON exposée : utiliser id_societe_mv (unique). Comptes mesurés le 2026-12-04."
+  }
+}
