@@ -8,11 +8,13 @@ Pourquoi (constat du 2026-11-30, registre Marketplace A692 / A725) :
   (`source == "SITEWEB"`). L'id document Typesense `{id_produit}_{chunk}` ne
   porte pas la source : sans filtre, une fiche scrapee ecrase le produit BO de
   meme id, morceau par morceau. Typesense ne doit donc indexer que le BO.
-- `date_maj` est vide sur toutes les lignes de `produits_3` : common-utils
-  (`MilvusProduitCrud.insert_produits`) le remet a None a chaque ecriture, y
-  compris lors d'une mise a jour (suppression puis reinsertion). Seul
-  `date_ajout` est renseigne, a chaque ecriture : c'est lui qui date les
-  nouveautes ET les mises a jour.
+- `date_maj` etait vide sur toutes les lignes de `produits_3` : common-utils
+  (`MilvusProduitCrud.insert_produits`) le remettait a None a chaque ecriture, y
+  compris lors d'une mise a jour (suppression puis reinsertion), et reposait
+  `date_ajout`. Depuis le correctif common-utils (A775), une mise a jour garde
+  la `date_ajout` d'origine et pose `date_maj` : `date_ajout` date les
+  nouveautes, `date_maj` les mises a jour. Les lignes ecrites avant gardent
+  un `date_maj` vide.
 
 Fonctions pures (pas d'acces Milvus ni Typesense) : testees dans
 `tests/test_milvus_filters.py`.
@@ -38,9 +40,10 @@ def and_expr(*parts: Optional[str]) -> Optional[str]:
 def recent_expr(since_iso: str) -> str:
     """Lignes ajoutees ou mises a jour depuis `since_iso`.
 
-    `date_ajout` porte l'information aujourd'hui (voir docstring du module).
-    `date_maj` est garde pour le jour ou common-utils le renseignera : tant
-    qu'il est vide, `"" >= since` est faux et ne change rien.
+    `date_ajout` repere les nouveautes, `date_maj` les mises a jour (voir
+    docstring du module) : les deux termes sont necessaires. Sur une ligne
+    ecrite avant le correctif common-utils, `date_maj` est vide :
+    `"" >= since` est faux et ne change rien.
     Les dates sont des chaines ISO ("2026-11-30T03:00:17.252142") : la
     comparaison lexicographique de Milvus suit l'ordre chronologique.
     """

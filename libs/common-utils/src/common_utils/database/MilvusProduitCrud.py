@@ -225,7 +225,10 @@ class MilvusProduitsCrud:
         )
         return collection
 
-    def insert_produits(self, datas: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def insert_produits(
+        self, datas: List[Dict[str, Any]], keep_dates: bool = False
+    ) -> Dict[str, Any]:
+        # keep_dates : réservé à update_produits(), qui pose date_ajout d'origine et date_maj
         model_config = ModelConfig()
         model_key = model_config.model_id
 
@@ -245,10 +248,12 @@ class MilvusProduitsCrud:
 
             sanitized_batch = []
             for data in datas:
-                data["date_ajout"] = (
-                    datetime.now().isoformat()
-                )  # ex: "2025-08-18T14:23:45.123456"
-                data["date_maj"] = None
+                if not (keep_dates and data.get("date_ajout")):
+                    data["date_ajout"] = (
+                        datetime.now().isoformat()
+                    )  # ex: "2025-08-18T14:23:45.123456"
+                if not keep_dates:
+                    data["date_maj"] = None
 
                 # Sanitize the record to ensure no None values
                 # This is important for Milvus compatibility
@@ -339,6 +344,13 @@ class MilvusProduitsCrud:
                 f"[{model_key}][Produits] Suppression des anciens produits avec id_produit={id_produit} et source={source}"
             )
 
+            # 0. Lire la date_ajout d'origine : la suppression ci-dessous l'efface
+            date_ajout = Utils.read_oldest_date_ajout(
+                self.collection,
+                f'id_produit == "{id_produit}" && source == "{source}"',
+                self.logger,
+            )
+
             # 1. Supprimer TOUS les produits avec ce id_produit ET cette source
             # Cette méthode est plus robuste car elle ne dépend pas de la table de correspondance
             delete_result = self.delete_produits_by_id_produit_and_source(
@@ -373,13 +385,14 @@ class MilvusProduitsCrud:
                 f"[{model_key}][Produits] Suppression réussie pour id_produit={id_produit}, source={source}. Réinsertion en cours..."
             )
 
-            # 5. Ajouter date_maj à tous les produits avant réinsertion
+            # 5. Remettre la date_ajout d'origine et ajouter date_maj avant réinsertion
             date_maj = datetime.now().isoformat()
             for produit in produits:
+                produit["date_ajout"] = date_ajout
                 produit["date_maj"] = date_maj
 
-            # 6. Réinsérer les nouvelles données
-            insert_result = self.insert_produits(produits)
+            # 6. Réinsérer les nouvelles données (date_ajout vide => date du jour)
+            insert_result = self.insert_produits(produits, keep_dates=True)
 
             if insert_result and insert_result.get("status") == "success":
                 # 7. Réinsérer dans la table de correspondance avec l'origin passé en paramètre
