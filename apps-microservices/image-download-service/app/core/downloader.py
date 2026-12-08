@@ -69,22 +69,41 @@ def _classify_http_error(status_code: int) -> Tuple[str, str, str]:
         return (f"HTTP {status_code} — Code inattendu", "http_client", "warning")
 
 
+# userinfo d'une URL (`scheme://user:password@`) : le mot de passe ne s'arrête qu'à
+# `@`, à un blanc ou à un guillemet (aiohttp cite l'URL entre apostrophes).
+_URL_USERINFO_RE = re.compile(
+    r"(?P<prefix>[A-Za-z][A-Za-z0-9+.\-]*://[^:/@\s'\"]*):[^@\s'\"]*@"
+)
+
+
+def _redact_credentials(text: str) -> str:
+    """
+    Masque le mot de passe de toute URL du texte : `scheme://user:pass@` ⇒ `scheme://user:***@`.
+
+    Les erreurs aiohttp d'un proxy (ClientHttpProxyError) citent l'URL du proxy avec son
+    userinfo ; ce texte part dans errors*.json (servis par des routes GET) et dans les logs.
+    """
+    return _URL_USERINFO_RE.sub(r"\g<prefix>:***@", text)
+
+
 def _classify_network_error(error: Exception) -> Tuple[str, str, str]:
     """
     Classifie une exception réseau en (raison, catégorie, sévérité).
+    Le texte rendu ne porte jamais le mot de passe d'une URL (proxy compris).
     """
     error_str = str(error).lower()
-    
+    error_text = _redact_credentials(str(error))
+
     if isinstance(error, asyncio.TimeoutError) or "timeout" in error_str:
         return (f"Timeout — Le serveur source n'a pas répondu dans le délai imparti", "timeout", "warning")
     elif "dns" in error_str or "name resolution" in error_str or "getaddrinfo" in error_str:
-        return (f"DNS — Impossible de résoudre le nom de domaine: {error}", "network", "error")
+        return (f"DNS — Impossible de résoudre le nom de domaine: {error_text}", "network", "error")
     elif "connection refused" in error_str or "connect" in error_str:
-        return (f"Connexion refusée par le serveur source: {error}", "network", "warning")
+        return (f"Connexion refusée par le serveur source: {error_text}", "network", "warning")
     elif "ssl" in error_str or "certificate" in error_str:
-        return (f"Erreur SSL/TLS: {error}", "network", "error")
+        return (f"Erreur SSL/TLS: {error_text}", "network", "error")
     else:
-        return (f"Erreur réseau: {error}", "network", "warning")
+        return (f"Erreur réseau: {error_text}", "network", "warning")
 
 
 def _url_hash8(url: str) -> str:
@@ -166,7 +185,7 @@ class Downloader:
              self.proxy_url = f"http://auto:{self.proxy_password}@proxy.apify.com:8000"
              logger.info(f"Configured Apify Proxy (auto/port 8000)")
         elif self.proxy_url:
-             logger.info(f"Configured generic Proxy: {self.proxy_url}")
+             logger.info(f"Configured generic Proxy: {_redact_credentials(self.proxy_url)}")
 
     def _normalize_name(self, name: str) -> str:
         """
@@ -283,7 +302,9 @@ class Downloader:
 
             except Exception as e:
                 reason, categorie, severite = _classify_network_error(e)
-                logger.warning(f"Error downloading {url} (Attempt {attempt+1}): {e}")
+                logger.warning(
+                    f"Error downloading {url} (Attempt {attempt+1}): {_redact_credentials(str(e))}"
+                )
                 last_error_info = {
                     "status": "error",
                     "reason": reason,
