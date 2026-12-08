@@ -5,7 +5,10 @@ Jeu de donnees (ids documents `{id_produit}_{chunk}`) :
   - SITEWEB dans Milvus : 3130_1, 3130_2 (3130 en collision, 2e morceau scrape seul),
                           501466_1, 501466_2 (scrape seul), 900_1 (absent de Typesense)
   - Typesense           : 3130_1, 3130_2, 65109_1, 501466_1, 501466_2, 42_1 (produit BO supprime)
+  -> produits BO absents de Typesense : 7 et 19840158 (etape rattraper)
 """
+import json
+
 import pytest
 from fastapi import HTTPException
 
@@ -74,6 +77,8 @@ class TestCompter:
         assert r["ts_collisions_produits"] == 1
         assert r["ts_autres_orphelins"] == 1         # 42_1
         assert r["bo_absents_ts"] == 3               # 19840158_1, 19840158_2, 7_1
+        assert r["bo_absents_produits"] == 2         # 7, 19840158
+        assert r["exemples_bo_absents"] == [] and r["perimetre"] is None
         assert r["milvus_bo_complet"] is True
         assert r["milvus_scrapes_lignes"] == 5
         assert (r["supprimes"], r["reecrits_docs"]) == (0, 0)
@@ -153,6 +158,52 @@ class TestReecrire:
         assert sorted(["900", "10000", "3130"], key=purge_service._cle_id) == ["900", "3130", "10000"]
 
 
+class TestRattraper:
+    def test_ecrit_les_produits_absents(self, fake):
+        r = purge_service.purge_scrapes("rattraper")
+        assert len(fake["requetes"]) == 1
+        req = fake["requetes"][0]
+        assert '"7"' in req and '"19840158"' in req and 'source == "BO"' in req
+        assert '"3130"' not in req and '"65109"' not in req    # deja dans Typesense
+        ecrits = sorted(json.loads(d)["id"] for d in fake["upserts"])
+        assert ecrits == ["19840158_1", "19840158_2", "7_1"]
+        assert (r["reecrits_produits"], r["reecrits_docs"], r["restants_a_reecrire"]) == (2, 3, 0)
+        assert r["prochain_apres_id"] == "19840158" and r["perimetre"] == "absents"
+        assert fake["supprimes"] == []
+
+    def test_par_lots_avec_curseur(self, fake):
+        r = purge_service.purge_scrapes("rattraper", lot=1)
+        assert (r["reecrits_produits"], r["prochain_apres_id"], r["restants_a_reecrire"]) == (1, "7", 1)
+        r = purge_service.purge_scrapes("rattraper", lot=1, apres_id="7")
+        assert (r["reecrits_produits"], r["prochain_apres_id"], r["restants_a_reecrire"]) == (1, "19840158", 0)
+        assert '"7"' not in fake["requetes"][1]
+
+    def test_perimetre_tous(self, fake):
+        r = purge_service.purge_scrapes("rattraper", perimetre="tous")
+        ecrits = sorted(json.loads(d)["id"] for d in fake["upserts"])
+        assert ecrits == sorted(BO)
+        assert (r["reecrits_produits"], r["reecrits_docs"]) == (4, 5)
+        assert r["prochain_apres_id"] == "19840158"           # ordre numerique : 7, 3130, 65109, 19840158
+
+    def test_reecrire_ignore_les_absents(self, fake):
+        purge_service.purge_scrapes("reecrire")
+        assert '"7"' not in fake["requetes"][0]
+
+    def test_echantillon(self, fake):
+        r = purge_service.purge_scrapes("compter", echantillon=10)
+        assert r["exemples_bo_absents"] == ["7", "19840158"]
+        r = purge_service.purge_scrapes("compter", echantillon=1)
+        assert len(r["exemples_bo_absents"]) == 1 and r["exemples_bo_absents"][0] in ("7", "19840158")
+        assert fake["upserts"] == []
+
+    def test_parametres_refuses(self, fake):
+        with pytest.raises(purge_service.PurgeRefusee, match="perimetre inconnu"):
+            purge_service.purge_scrapes("rattraper", perimetre="partiel")
+        with pytest.raises(purge_service.PurgeRefusee, match="echantillon"):
+            purge_service.purge_scrapes("compter", echantillon=purge_service.ECHANTILLON_MAX + 1)
+        assert fake["upserts"] == []
+
+
 class TestRoute:
     def test_jeton(self, fake):
         with pytest.raises(HTTPException) as e:
@@ -165,6 +216,12 @@ class TestRoute:
             sync_router.purge_scrapes_endpoint(req, x_sync_token=sync_router.SYNC_TOKEN)
         assert e.value.status_code == 409
         assert fake["supprimes"] == []
+
+    def test_rattraper_par_la_route(self, fake):
+        req = sync_router.PurgeScrapesRequest(etape="rattraper", lot=5, echantillon=2)
+        r = sync_router.purge_scrapes_endpoint(req, x_sync_token=sync_router.SYNC_TOKEN)
+        assert (r.etape, r.perimetre, r.reecrits_produits) == ("rattraper", "absents", 2)
+        assert r.exemples_bo_absents == ["7", "19840158"]
 
     def test_reponse_complete(self, fake):
         r = sync_router.purge_scrapes_endpoint(sync_router.PurgeScrapesRequest(),

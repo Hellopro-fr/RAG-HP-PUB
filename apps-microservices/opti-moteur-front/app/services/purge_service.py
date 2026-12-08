@@ -13,6 +13,12 @@ document Typesense est donc classe d'apres les ids documents de Milvus :
   - autres orphelins : ni BO ni SITEWEB (produits BO supprimes...) : laisses a
                     la synchro quotidienne et a son plafond.
 
+Dans l'autre sens, les documents BO de Milvus absents de Typesense (retard que
+la synchro quotidienne, limitee aux derniers jours, ne rattrape jamais)
+                    -> etape "rattraper" (upsert de la version BO, comme
+                    "reecrire") ; perimetre "tous" : tous les produits BO, pour
+                    remettre aussi a jour ceux modifies sans etre resynchronises.
+
 Chaque appel recalcule tout et traite au plus `lot` elements : aucun etat
 entre deux appels, quel que soit le pod qui repond. Le script Ecritel
 enchaine les appels. Tout est idempotent : un appel coupe se relance.
@@ -24,6 +30,7 @@ Garde-fous de l'etape "supprimer" :
 """
 import json
 import logging
+import random
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,12 +43,15 @@ from app.utils.milvus_filters import and_expr
 
 logger = logging.getLogger(__name__)
 
-ETAPES = ("compter", "supprimer", "reecrire")
+ETAPES = ("compter", "supprimer", "reecrire", "rattraper")
+PERIMETRES = ("absents", "tous")
+# Taille maximale de l'echantillon d'ids absents renvoye (controle dans le BO).
+ECHANTILLON_MAX = 1000
 
 # Part minimale des lignes BO comptees par Milvus (count(*)) qui doivent avoir
 # ete lues avant toute suppression.
 COMPLETUDE_MIN = 0.995
-# Ids produits par requete Milvus (etape reecrire) et documents par import Typesense.
+# Ids produits par requete Milvus (reecrire, rattraper) et documents par import Typesense.
 MILVUS_IDS_PAR_REQUETE = 100
 TS_DOCS_PAR_IMPORT = 500
 
@@ -59,7 +69,7 @@ def _id_produit(doc_id: str) -> str:
 
 
 def _cle_id(id_produit: str) -> Tuple[int, int, str]:
-    """Ordre numerique des id_produit (curseur de l'etape reecrire)."""
+    """Ordre numerique des id_produit (curseur de reecrire et rattraper)."""
     s = str(id_produit)
     return (0, int(s), "") if s.isdigit() else (1, 0, s)
 
@@ -97,7 +107,7 @@ def _analyser(coll: str) -> Dict[str, Any]:
             scrapes_seuls.add(doc_id)
 
     hors_bo = sum(1 for d in ts_ids if d not in bo_ids)
-    bo_absents = sum(1 for d in bo_ids if d not in ts_ids)
+    bo_absents = {d for d in bo_ids if d not in ts_ids}
 
     return {
         "ts_docs": len(ts_ids),
@@ -109,7 +119,9 @@ def _analyser(coll: str) -> Dict[str, Any]:
         "scrapes_seuls": scrapes_seuls,
         "collisions": collisions,
         "ts_autres_orphelins": hors_bo - len(scrapes_seuls),
-        "bo_absents_ts": bo_absents,
+        "bo_absents_ts": len(bo_absents),
+        "bo_ids": bo_ids,
+        "bo_absents": bo_absents,
     }
 
 
@@ -153,18 +165,28 @@ def purge_scrapes(
     lot: int = 100000,
     plafond: Optional[int] = None,
     apres_id: Optional[str] = None,
+    perimetre: str = "absents",
+    echantillon: int = 0,
 ) -> Dict[str, Any]:
     """
     Args:
-      etape : "compter" (rien n'est modifie), "supprimer" ou "reecrire".
-      lot : supprimer = documents au plus ; reecrire = produits au plus.
+      etape : "compter" (rien n'est modifie), "supprimer", "reecrire" ou "rattraper".
+      lot : supprimer = documents au plus ; reecrire, rattraper = produits au plus.
       plafond : supprimer seulement, obligatoire. Refus si plus de documents
                 sont a supprimer (lecture differente du comptage).
-      apres_id : reecrire seulement ; ne traite que les id_produit
+      apres_id : reecrire et rattraper ; ne traite que les id_produit
                  numeriquement superieurs (curseur renvoye par l'appel precedent).
+      perimetre : rattraper seulement. "absents" : produits BO dont au moins un
+                  document manque dans Typesense ; "tous" : tous les produits BO.
+      echantillon : nombre d'id_produit absents de Typesense, tires au hasard,
+                    renvoyes dans `exemples_bo_absents` (controle dans le BO).
     """
     if etape not in ETAPES:
         raise PurgeRefusee(f"etape inconnue : {etape} (attendu : {', '.join(ETAPES)})")
+    if perimetre not in PERIMETRES:
+        raise PurgeRefusee(f"perimetre inconnu : {perimetre} (attendu : {', '.join(PERIMETRES)})")
+    if not 0 <= echantillon <= ECHANTILLON_MAX:
+        raise PurgeRefusee(f"echantillon : entre 0 et {ECHANTILLON_MAX}")
     if not (settings.MILVUS_SOURCE_FILTER or "").strip() or not (settings.MILVUS_SCRAPED_FILTER or "").strip():
         raise PurgeRefusee("MILVUS_SOURCE_FILTER et MILVUS_SCRAPED_FILTER doivent etre renseignes")
     if etape == "supprimer" and plafond is None:
@@ -176,17 +198,30 @@ def purge_scrapes(
     a = _analyser(coll)
     scrapes_seuls = a.pop("scrapes_seuls")
     collisions = a.pop("collisions")
+    bo_ids = a.pop("bo_ids")
+    bo_absents = a.pop("bo_absents")
     a_supprimer = len(scrapes_seuls)
 
     produits_collision = sorted({_id_produit(d) for d in collisions}, key=_cle_id)
+    produits_absents = sorted({_id_produit(d) for d in bo_absents}, key=_cle_id)
+    if etape == "rattraper":
+        if perimetre == "tous":
+            produits_cible = sorted({_id_produit(d) for d in bo_ids}, key=_cle_id)
+        else:
+            produits_cible = produits_absents
+    else:
+        produits_cible = produits_collision
+    del bo_ids, bo_absents
     if apres_id:
         curseur = _cle_id(apres_id)
-        produits_a_reecrire = [p for p in produits_collision if _cle_id(p) > curseur]
+        produits_a_reecrire = [p for p in produits_cible if _cle_id(p) > curseur]
     else:
-        produits_a_reecrire = produits_collision
+        produits_a_reecrire = produits_cible
+    exemples = sorted(random.sample(produits_absents, min(echantillon, len(produits_absents))), key=_cle_id)
 
     logger.info(f"purge_scrapes {etape} | coll={coll} ts={a['ts_docs']} "
                 f"scrapes_seuls={a_supprimer} collisions={len(collisions)} "
+                f"bo_absents={a['bo_absents_ts']} "
                 f"bo_lignes={a['milvus_bo_lignes']}/{a['milvus_bo_compte']}")
 
     supprimes = 0
@@ -210,7 +245,7 @@ def purge_scrapes(
         ids_ignores = a_supprimer - len(sures)
         supprimes = sync_service._ts_delete_ids(coll, sures[:lot])
 
-    elif etape == "reecrire":
+    elif etape in ("reecrire", "rattraper"):
         cible = produits_a_reecrire[:lot]
         if cible:
             reecrits_docs, reecriture_erreurs, reecriture_lignes = _reecrire_depuis_bo(coll, cible)
@@ -226,6 +261,9 @@ def purge_scrapes(
         "ts_scrapes_seuls": a_supprimer,
         "ts_collisions_docs": len(collisions),
         "ts_collisions_produits": len(produits_collision),
+        "bo_absents_produits": len(produits_absents),
+        "exemples_bo_absents": exemples,
+        "perimetre": perimetre if etape == "rattraper" else None,
         "supprimes": supprimes,
         "ids_ignores": ids_ignores,
         "restants_a_supprimer": a_supprimer - ids_ignores - supprimes,

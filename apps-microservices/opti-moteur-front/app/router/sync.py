@@ -1,5 +1,5 @@
 """Routes de synchronisation incrementale Milvus -> Typesense."""
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
 from pydantic import BaseModel, Field
@@ -100,24 +100,35 @@ def sync_incremental_endpoint(
 
 
 class PurgeScrapesRequest(BaseModel):
-    etape: Literal["compter", "supprimer", "reecrire"] = Field(
+    etape: Literal["compter", "supprimer", "reecrire", "rattraper"] = Field(
         "compter",
         description="compter : rien n'est modifie. supprimer : documents des fiches scrapees "
-                    "(id absent du BO). reecrire : version BO des documents en collision.",
+                    "(id absent du BO). reecrire : version BO des documents en collision. "
+                    "rattraper : version BO des produits absents de Typesense (voir perimetre).",
     )
     ts_collection: Optional[str] = Field(
         None, description="Collection Typesense. Default = settings.TYPESENSE_COLLECTION.",
     )
     lot: int = Field(
         100000, ge=1, le=1000000,
-        description="Au plus : documents supprimes (supprimer), produits reecrits (reecrire).",
+        description="Au plus : documents supprimes (supprimer), produits ecrits (reecrire, rattraper).",
     )
     plafond: Optional[int] = Field(
         None, ge=0,
         description="supprimer : obligatoire ; refus si plus de documents sont a supprimer.",
     )
     apres_id: Optional[str] = Field(
-        None, description="reecrire : curseur (id_produit) renvoye par l'appel precedent.",
+        None, description="reecrire, rattraper : curseur (id_produit) renvoye par l'appel precedent.",
+    )
+    perimetre: Literal["absents", "tous"] = Field(
+        "absents",
+        description="rattraper : absents = produits BO dont un document manque dans Typesense ; "
+                    "tous = tous les produits BO (remet aussi a jour les documents perimes).",
+    )
+    echantillon: int = Field(
+        0, ge=0, le=1000,
+        description="Nombre d'id_produit BO absents de Typesense, tires au hasard, "
+                    "renvoyes dans exemples_bo_absents.",
     )
 
 
@@ -137,6 +148,9 @@ class PurgeScrapesResponse(BaseModel):
     ts_collisions_produits: int
     ts_autres_orphelins: int
     bo_absents_ts: int
+    bo_absents_produits: int
+    exemples_bo_absents: List[str]
+    perimetre: Optional[str]
     supprimes: int
     ids_ignores: int
     restants_a_supprimer: int
@@ -152,7 +166,7 @@ class PurgeScrapesResponse(BaseModel):
 @router.post(
     "/purge-scrapes",
     response_model=PurgeScrapesResponse,
-    summary="Retire de Typesense les fiches scrapees (SITEWEB), par lots",
+    summary="Retire de Typesense les fiches scrapees (SITEWEB) et rattrape les produits BO absents, par lots",
 )
 def purge_scrapes_endpoint(
     req: PurgeScrapesRequest,
@@ -174,6 +188,8 @@ def purge_scrapes_endpoint(
             lot=req.lot,
             plafond=req.plafond,
             apres_id=req.apres_id,
+            perimetre=req.perimetre,
+            echantillon=req.echantillon,
         ))
     except PurgeRefusee as e:
         raise HTTPException(status_code=409, detail=str(e))
