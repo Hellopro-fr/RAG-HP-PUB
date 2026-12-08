@@ -434,7 +434,10 @@ kubectl rollout restart deployment opti-moteur-front
   Typesense d'apres les ids Milvus BO et SITEWEB : `compter` (rien ne change),
   `supprimer` (ids SITEWEB absents du BO ; `plafond` obligatoire, refus 409 si
   la lecture Milvus BO n'atteint pas 99,5 % du `count(*)`), `reecrire` (ids en
-  collision : upsert de la version BO, curseur `apres_id`). Sans etat : chaque
+  collision : upsert de la version BO, curseur `apres_id`), `rattraper` (meme
+  upsert pour les produits BO absents de Typesense, ou tous avec
+  `perimetre=tous` ; `echantillon` renvoie des ids absents a controler dans la
+  base du site). Sans etat : chaque
   appel recalcule tout et traite au plus `lot` elements ; un script en ligne de
   commande cote Ecritel enchaine les lots.
 - **Routes longues en `def`, pas `async def`** (`/sync/incremental`,
