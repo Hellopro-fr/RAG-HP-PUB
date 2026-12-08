@@ -1,6 +1,7 @@
 """Tests for delete.py — verifies concurrency guard wraps collection.delete() calls."""
 
 import pytest
+from pymilvus import connections
 from unittest.mock import MagicMock, patch
 
 from tests.conftest import FakeGuard
@@ -56,3 +57,18 @@ class TestDeleteGuardIntegration:
         # Main delete + cascade delete = 2 slots
         assert fake_guard.acquire_count == 2
         assert fake_guard.release_count == 2
+
+
+class TestDeleteConnectionReuse:
+    """A735: _connect_to_milvus() reuses the "default" alias opened at startup (main.py)."""
+
+    @pytest.mark.parametrize("alias_exists, expected_connects", [(True, 0), (False, 1)])
+    def test_connects_only_when_default_alias_is_missing(self, alias_exists, expected_connects):
+        """connections.connect runs only when has_connection("default") is false."""
+        from app.router.delete import _connect_to_milvus
+
+        with patch.object(connections, "has_connection", return_value=alias_exists), \
+             patch.object(connections, "connect") as mock_connect:
+            _connect_to_milvus()
+
+        assert mock_connect.call_count == expected_connects

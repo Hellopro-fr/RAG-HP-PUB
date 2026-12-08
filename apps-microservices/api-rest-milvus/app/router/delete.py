@@ -5,8 +5,6 @@ from fastapi import APIRouter, HTTPException, Body, Path, Request
 from typing import Any, Dict, List, Union, Optional
 from .mapping_rest_milvus import MILVUS_COLLECTIONS_CASCADE_MAPPING
 
-from common_utils.database.config.settings import Configuration
-
 from pymilvus import (
     connections,
     utility,
@@ -14,7 +12,7 @@ from pymilvus import (
     MilvusException
 )
 
-from app.core.api_rest_milvus import get_loaded_collection
+from app.core.api_rest_milvus import get_loaded_collection, get_milvus_connection
 
 router = APIRouter()
 
@@ -553,5 +551,6 @@ async def _delete_cascade(
 
 def _connect_to_milvus():
     """Établit la connexion à Milvus."""
-    config = Configuration()
-    connections.connect("default", host=config.ZILLIZ_URI, port=config.ZILLIZ_PORT, user=config.ZILLIZ_USER, password=config.ZILLIZ_PASSWORD)
+    # Ne se connecte que si l'alias « default » manque (ouvert au démarrage, main.py) : un connect() par requête
+    # remplace le handler partagé, et s'il échoue, pymilvus retire l'alias à toutes les routes du service.
+    get_milvus_connection()

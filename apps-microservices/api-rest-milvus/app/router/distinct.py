@@ -4,7 +4,6 @@ from typing import Any, Dict, Optional
 
 import asyncio
 
-from common_utils.database.config.settings import Configuration
 from common_utils.database.Utils import Utils
 
 from pymilvus import (
@@ -17,7 +16,7 @@ from pymilvus import (
     MilvusException
 )
 
-from app.core.api_rest_milvus import get_loaded_collection
+from app.core.api_rest_milvus import get_loaded_collection, get_milvus_connection
 
 import json
 import logging
@@ -159,7 +158,7 @@ Exemples: <br>
                         limit=BATCH_SIZE,
                     )
             except MilvusException as e:
-                logger.error(f"[distinct] Erreur Milvus lors de la requête sur '{collection_name}': {e}")
+                logger.error(f"[distinct] Erreur Milvus lors de la requête sur '{collection_name}': {e} | cause={e.__cause__!r}")
                 raise HTTPException(
                     status_code=500,
                     detail=f"Erreur Milvus lors de la requête: {str(e)}"
@@ -211,7 +210,7 @@ Exemples: <br>
         # Re-raise les HTTPException telles quelles (ne pas les wrapper dans un 500)
         raise
     except MilvusException as e:
-        logger.error(f"[distinct] Erreur Milvus: {e}")
+        logger.error(f"[distinct] Erreur Milvus: {e} | cause={e.__cause__!r}")
         raise HTTPException(status_code=500, detail=f"Erreur Milvus: {str(e)}")
     except Exception as e:
         logger.error(f"[distinct] Erreur inattendue: {e}", exc_info=True)
@@ -307,6 +306,6 @@ def _build_single_condition(field_name: str, operator: str, value: Any) -> Optio
 
 
 def _connect_to_milvus():
-    # connections.connect("default", uri=.config.ZILLIZ_URI, token=self.config.ZILLIZ_API_KEY)
-    config = Configuration()
-    connections.connect("default", host=config.ZILLIZ_URI, port=config.ZILLIZ_PORT, user=config.ZILLIZ_USER, password=config.ZILLIZ_PASSWORD)
+    # Ne se connecte que si l'alias « default » manque (ouvert au démarrage, main.py) : un connect() par requête
+    # remplace le handler partagé, et s'il échoue, pymilvus retire l'alias à toutes les routes du service.
+    get_milvus_connection()
