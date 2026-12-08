@@ -1,7 +1,9 @@
 """Pure, synchronous extraction cores shared by the sync routers and the async
 batch worker. No I/O, no async — callers offload these via asyncio.to_thread so
 the event loop stays free. Behaviour is byte-for-byte identical to the former
-inline router bodies (see app/routers/clean.py, app/routers/extract.py pre-refactor)."""
+inline router bodies (see app/routers/clean.py, app/routers/extract.py pre-refactor),
+except clean_core's TEXT output, which since A833 also keeps the long blocks that
+DefaultExtractor drops after a link-heavy block (see _default_text)."""
 import logging
 
 from boilerpy3 import extractors as BoilerpyExtractor
@@ -11,12 +13,32 @@ from app.schemas.clean import OutputFormat
 
 logger = logging.getLogger(__name__)
 
+# A833: DensityRulesClassifier drops a block that follows a link-heavy block unless the
+# NEXT block is dense, whatever its own length (paragraphs between tab titles get lost).
+# In that branch only, keep a block of more than 40 words, as NumWordsRulesClassifier does.
+_TEXT_MAX_LINK_DENSITY = 0.333333
+_PREV_LINKS_MIN_DENSITY = 0.555556
+_LONG_BLOCK_MIN_WORDS = 40
+
+
+def _default_text(html: str) -> str:
+    doc = BoilerpyExtractor.DefaultExtractor().get_doc(html)
+    blocks = doc.text_blocks
+    for i, block in enumerate(blocks):
+        prev_link_density = blocks[i - 1].link_density if i > 0 else 0.0
+        if (not block.is_content
+                and block.link_density <= _TEXT_MAX_LINK_DENSITY
+                and prev_link_density > _PREV_LINKS_MIN_DENSITY
+                and block.num_words > _LONG_BLOCK_MIN_WORDS):
+            block.set_is_content(True)
+    return doc.content
+
 
 def clean_core(html: str, fmt: OutputFormat) -> str:
     """Remove boilerplate. Marked HTML for fmt=HTML, plain text for fmt=TEXT."""
     if fmt == OutputFormat.HTML:
         return BoilerpyExtractor.KeepEverythingExtractor().get_marked_html(html)
-    return BoilerpyExtractor.DefaultExtractor().get_content(html)
+    return _default_text(html)
 
 
 def header_footer_core(main_html: str, reference_htmls: list[str], debug: bool) -> dict:
