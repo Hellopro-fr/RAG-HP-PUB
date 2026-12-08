@@ -5,7 +5,6 @@ from .mapping_rest_milvus import MILVUS_COLLECTIONS, MILVUS_COLLECTIONS_DEFAULT_
 
 import asyncio
 
-from common_utils.database.config.settings import Configuration
 from common_utils.database.Utils import Utils
 
 from pymilvus import (
@@ -18,9 +17,12 @@ from pymilvus import (
     MilvusException
 )
 
-from app.core.api_rest_milvus import get_loaded_collection
+from app.core.api_rest_milvus import get_loaded_collection, get_milvus_connection
 
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -348,6 +350,7 @@ async def get_ressource_rest(guard, collection_name: str, id_milvus: Optional[in
             }
 
         except MilvusException as e:
+            logger.error(f"[read] Milvus error on '{collection_name}': {e} | cause={e.__cause__!r}")
             return {
                 "status": "error",
                 "message": str(e),
@@ -362,6 +365,6 @@ async def get_ressource_rest(guard, collection_name: str, id_milvus: Optional[in
             }
 
 def _connect_to_milvus():
-        # connections.connect("default", uri=.config.ZILLIZ_URI, token=self.config.ZILLIZ_API_KEY)
-        config = Configuration()
-        connections.connect("default", host=config.ZILLIZ_URI, port=config.ZILLIZ_PORT, user=config.ZILLIZ_USER, password=config.ZILLIZ_PASSWORD)
+        # Ne se connecte que si l'alias « default » manque (ouvert au démarrage, main.py) : un connect() par requête
+        # remplace le handler partagé, et s'il échoue, pymilvus retire l'alias à toutes les routes du service.
+        get_milvus_connection()

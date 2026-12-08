@@ -1,7 +1,7 @@
 fastapi[all]
 uvicorn
 python-dotenv
-pymilvus
+pymilvus==3.0.1
 requests
 httpx
 redis
