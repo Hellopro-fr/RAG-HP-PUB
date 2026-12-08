@@ -41,6 +41,9 @@ def _archive_manager(monkeypatch, tmp_path):
     cache.get_json = AsyncMock(return_value=None)
     cache.set_json = AsyncMock()
     cache.redis_client = AsyncMock()
+    # A850: archive_crawl scans crawl_job:* for an in-flight job using the crawl
+    # as previous_crawl_id. Default = no other job.
+    cache.scan_keys_by_prefix = AsyncMock(return_value=[])
     monkeypatch.setattr(crawler_manager, "cache_service", cache)
     monkeypatch.setattr(crawler_manager, "_LockHeartbeat", _NoHeartbeat)
     archives = tmp_path / "archives"
