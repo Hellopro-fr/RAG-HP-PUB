@@ -2591,6 +2591,20 @@ class CrawlerManager:
         crawl_id = job_info['crawl_id']
         job_status = job_info.get('status')
 
+        # A850: never archive a finished crawl (stashed or not) that an in-flight
+        # job reads as its previous_crawl_id -- the cleanup below would delete the
+        # dataset under it (ENOENT). Same check as stash_crawl (A549). Stashed: the
+        # update un-stashes it from stash/{id} in GCS, which the stash->archive move
+        # below would take away. Archived, failed and stopped crawls keep their
+        # answers below: nothing is deleted there.
+        if job_status == "finished":
+            dependent = await self._find_in_flight_dependent(crawl_id)
+            if dependent:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error_code": "IN_USE_AS_PREVIOUS", "dependent_crawl_id": dependent},
+                )
+
         # Auto-stash: archiving a stashed FINISHED crawl is a GCS-side move
         # stash/->crawls/, not a re-tar. Reuse archive_status='pending_upload' so
         # the BO's 3_archive_eligible_domains.php (exact-string branch) needs no
@@ -2711,10 +2725,23 @@ class CrawlerManager:
                         },
                     )
 
+                # A850: the crawl generation this tar is taken from, read under the
+                # archive lock (not the router's copy) and compared after the tar.
+                # get_json also answers None on a read error: refuse before any write.
+                job_key = f"{CRAWL_JOB_PREFIX}{crawl_id}"
+                claimed_job_info = await cache_service.get_json(job_key)
+                if not claimed_job_info:
+                    raise HTTPException(
+                        status_code=500, detail=f"Job '{crawl_id}' vanished from Redis before archiving.")
+
+                # A850: what the snapshot write below replaces (a migrated crawl has one
+                # from migration.py), put back if the tar is discarded after the re-check.
+                snapshot_path = os.path.join(job_storage_path, '_status_snapshot.json')
+                previous_snapshot = await anyio.to_thread.run_sync(self._read_snapshot_state, snapshot_path)
+
                 # Save current status snapshot before archiving (critical: dataset files will be deleted)
                 try:
                     current_status = await self.get_status(job_info)
-                    snapshot_path = os.path.join(job_storage_path, '_status_snapshot.json')
                     snapshot_data = current_status.model_dump(mode='json')
 
                     async with aiofiles.open(snapshot_path, 'w') as f:
@@ -2728,8 +2755,8 @@ class CrawlerManager:
 
                 try:
                     def _create_archive():
-                        """Create tar.gz archive in a staging subdirectory, then atomically
-                        move to the final location. The upload daemon uses `find -maxdepth 1`,
+                        """Create tar.gz archive in a staging subdirectory (_publish_archive then
+                        atomically moves it to the final location). The upload daemon uses `find -maxdepth 1`,
                         so it never sees the staging dir — preventing the race where the
                         daemon uploads (and deletes) a partial tmp file."""
                         staging_dir = os.path.join(archives_dir, ".staging")
@@ -2737,7 +2764,6 @@ class CrawlerManager:
                         os.makedirs(archives_dir, exist_ok=True)
 
                         staging_base = os.path.join(staging_dir, crawl_id)
-                        final_target = os.path.join(archives_dir, f"{crawl_id}.tar.gz")
                         staging_path = None
 
                         try:
@@ -2751,11 +2777,10 @@ class CrawlerManager:
                             with tarfile.open(staging_path, 'r:gz') as t:
                                 t.getnames()  # Force read of the archive index
 
-                            # Atomic rename to final path — same filesystem, always atomic
-                            os.rename(staging_path, final_target)
-                            staging_path = None  # Successfully moved; skip cleanup
-
-                            return final_target, archive_size
+                            # A850: the rename into the daemon's watch dir is
+                            # _publish_archive, after the post-tar re-check.
+                            ready, staging_path = staging_path, None  # transferred ownership
+                            return ready, archive_size
                         finally:
                             # Clean up staging file on any failure (disk full, corrupt, 0 bytes, etc.)
                             if staging_path and os.path.exists(staging_path):
@@ -2764,8 +2789,51 @@ class CrawlerManager:
                                 except OSError:
                                     pass
 
-                    # Step 1: Create archive
-                    final_path, archive_size = await anyio.to_thread.run_sync(_create_archive)
+                    def _discard_staging(path):
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+
+                    def _publish_archive(path):
+                        # Atomic rename to final path — same filesystem, always atomic
+                        try:
+                            os.rename(path, target_archive_path)
+                        except BaseException:
+                            _discard_staging(path)
+                            raise
+
+                    # Step 1: Create archive (in .staging, hidden from the upload daemon)
+                    staging_ready, archive_size = await anyio.to_thread.run_sync(_create_archive)
+
+                    # A850: re-check AFTER the tar, BEFORE it reaches the upload daemon:
+                    # the crawl may have been relaunched (incident 2519) or picked as
+                    # previous_crawl_id by an update crawl while the tar ran. Same contract
+                    # as the A549 stash re-validation: nothing is uploaded, nothing deleted,
+                    # the snapshot is put back. Not closed: an update starting between this
+                    # re-check and the end of the rmtree below (seconds) still gets ENOENT.
+                    def _abort_after_tar(path):
+                        _discard_staging(path)
+                        self._put_back_snapshot_state(snapshot_path, previous_snapshot)
+
+                    try:
+                        fresh_job_info = await cache_service.get_json(job_key)
+                        conflict = (await self._archive_post_tar_conflict(
+                            crawl_id, claimed_job_info, fresh_job_info) if fresh_job_info else None)
+                    except BaseException:
+                        await anyio.to_thread.run_sync(_abort_after_tar, staging_ready)
+                        raise
+                    if not fresh_job_info:
+                        await anyio.to_thread.run_sync(_abort_after_tar, staging_ready)
+                        logger.error(f"ARCHIVE_ABORTED_AFTER_TAR crawl_id={crawl_id} reason=job_absent")
+                        raise HTTPException(
+                            status_code=500, detail=f"Job '{crawl_id}' vanished from Redis during archiving.")
+                    if conflict:
+                        await anyio.to_thread.run_sync(_abort_after_tar, staging_ready)
+                        logger.warning(f"ARCHIVE_ABORTED_AFTER_TAR crawl_id={crawl_id} detail={conflict}")
+                        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
+
+                    await anyio.to_thread.run_sync(_publish_archive, staging_ready)
                     logger.info(f"Successfully archived crawl '{crawl_id}' ({archive_size} bytes).")
 
                     # Step 2: Mark as archived (must succeed before cleanup)
@@ -2786,6 +2854,8 @@ class CrawlerManager:
                         "archive_size_bytes": archive_size,
                     }
 
+                except HTTPException:
+                    raise
                 except Exception as e:
                     logger.error(f"Failed to archive crawl '{crawl_id}': {e}", exc_info=True)
                     # Log disk state at failure so we can correlate with the baseline log
@@ -3782,6 +3852,58 @@ class CrawlerManager:
                     "claimed_start_time": claimed.get("start_time"),
                     "current_start_time": fresh.get("start_time")}
         return None
+
+    async def _archive_post_tar_conflict(self, crawl_id: str, claimed: dict, fresh: dict) -> Optional[dict]:
+        """Re-validation after the archive tar (A850), in the stash's order (A549):
+        the crawl must still be the finished, unstashed generation read under the
+        archive lock, and no in-flight job may read it as its previous crawl."""
+        restarted = {"error_code": "CRAWL_RESTARTED",
+                     "claimed_start_time": claimed.get("start_time"),
+                     "current_start_time": fresh.get("start_time"),
+                     "current_status": fresh.get("status"),
+                     "stashed_at": fresh.get("stashed_at")}
+        if fresh.get("status") != "finished" or fresh.get("stashed_at"):
+            return restarted
+        dependent = await self._find_in_flight_dependent(crawl_id)
+        if dependent:
+            return {"error_code": "IN_USE_AS_PREVIOUS", "dependent_crawl_id": dependent}
+        if fresh.get("start_time") != claimed.get("start_time"):
+            return restarted
+        return None
+
+    @staticmethod
+    def _read_snapshot_state(path: str):
+        """What a discarded archive tar must put back at `path` (A850): (bytes,
+        atime, mtime), None when there is no file, False when it cannot be read
+        (the file is then left as the archive attempt wrote it)."""
+        try:
+            st = os.stat(path)
+            with open(path, 'rb') as f:
+                return f.read(), st.st_atime, st.st_mtime
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            logger.warning(f"Cannot read status snapshot '{path}' before archiving: {e}")
+            return False
+
+    @staticmethod
+    def _put_back_snapshot_state(path: str, state) -> None:
+        """Undo the archive attempt's snapshot write (A850): the previous bytes and
+        times, or no file when there was none."""
+        if state is False:
+            return
+        try:
+            if state is None:
+                os.remove(path)
+            else:
+                data, atime, mtime = state
+                with open(path, 'wb') as f:
+                    f.write(data)
+                os.utime(path, (atime, mtime))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logger.warning(f"Cannot put back status snapshot '{path}': {e}")
 
     def _stash_sweep_available(self, pool: List[dict], active_prev_ids: set) -> List[dict]:
         """Sweep pool minus crawls already being stashed by this leader and

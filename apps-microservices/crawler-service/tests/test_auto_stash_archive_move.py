@@ -14,6 +14,9 @@ def mgr(monkeypatch, tmp_path):
     cache = MagicMock()
     cache.get_json = AsyncMock(return_value={"crawl_id": "70", "stashed_at": "t"})
     cache.set_json = AsyncMock()
+    # A850: archive_crawl scans crawl_job:* for an in-flight job using the crawl
+    # as previous_crawl_id. Default = no other job.
+    cache.scan_keys_by_prefix = AsyncMock(return_value=[])
     monkeypatch.setattr(cm_module, "cache_service", cache)
     m = CrawlerManager()
     m._mark_as_archived = AsyncMock()

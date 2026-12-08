@@ -1119,6 +1119,9 @@ def _mock_cache_service_archive(monkeypatch):
     mock.redis_client = AsyncMock()
     mock.get_json = AsyncMock(return_value=None)
     mock.set_json = AsyncMock()
+    # A850: archive_crawl scans crawl_job:* for an in-flight job using the crawl
+    # as previous_crawl_id. Default = no other job.
+    mock.scan_keys_by_prefix = AsyncMock(return_value=[])
     monkeypatch.setattr(cm_module, "cache_service", mock)
     return mock
 
@@ -1177,6 +1180,9 @@ async def test_archive_lock_holds_during_long_tar(
     _mock_cache_service_archive.redis_client.set = AsyncMock(side_effect=_set_side_effect)
     _mock_cache_service_archive.redis_client.eval = AsyncMock(side_effect=_eval_side_effect)
     _mock_cache_service_archive.redis_client.delete = AsyncMock(return_value=1)
+    # A850: archive_crawl reads the job blob under the lock and again after the
+    # tar (CRAWL_RESTARTED re-check): serve the crawl being archived.
+    _mock_cache_service_archive.get_json = AsyncMock(return_value=dict(archive_job_info))
 
     # Stub helpers to skip GCS fallback and pass disk pre-flight.
     async def _gcs_404(*args, **kwargs):

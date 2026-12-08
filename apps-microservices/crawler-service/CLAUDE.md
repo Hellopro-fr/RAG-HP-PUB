@@ -259,6 +259,18 @@ The matching nginx regex location at `apps-microservices/api-gateway-go/nginx.co
 
 Spec: `docs/superpowers/specs/2026-05-21-stash-archive-lock-heartbeat-design.md`. Incident reference: crawl 6250 on 2026-05-20.
 
+### In use as previous (A850)
+
+`archive_crawl` must not archive a crawl that a live update crawl reads: the post-archive cleanup deletes its `storage/` and the update fails with `ENOENT`. The BO cron archives from a list built earlier in the same run (`3_archive_eligible_domains.php`), so it does not see an update armed in between.
+
+- **Entry guard.** On a `finished` crawl, stashed or not, before any write: `_find_in_flight_dependent` (same SCAN + MGET as the stash, A549). A `starting`/`running`/`restarting_oom`/`stopping` job whose `previous_crawl_id` is this crawl ⇒ **409** `{"error_code": "IN_USE_AS_PREVIOUS", "dependent_crawl_id": …}`. `archived` keeps its 409 "already been archived", `failed`/`stopped` their 400 (nothing is deleted on those paths; no SCAN).
+- **Stashed crawl.** The guard covers the stash→archive move too: an update that un-stashes this crawl reads `stash/{id}.tar.gz` in GCS, and moving it to `crawls/` meanwhile would break the un-stash. That branch deletes nothing locally, so it has no post-tar re-check.
+- **Re-check after the tar.** The tar stays in `.staging/` (hidden from the upload daemon). The job blob read under `archive_lock` (before the snapshot) is compared with a fresh read after the tar: still `finished`, no `stashed_at`, same `start_time`, else **409** `CRAWL_RESTARTED` (incident 2519); then no in-flight dependent, else **409** `IN_USE_AS_PREVIOUS`. Blob absent (or unreadable: `get_json` answers `None` on a read error) ⇒ **500**, before the tar as after it. When the tar is dropped, nothing reaches GCS, `_status_snapshot.json` is put back as it was before the call (same bytes and mtime, which `archived_status_repair` reads; removed when there was none; a migrated crawl carries one from `migration.py`), and `ARCHIVE_ABORTED_AFTER_TAR` is logged. Only then: rename into `/app/archives/`, `_mark_as_archived`, `_cleanup_local_data`.
+- **Caller contract.** The new 409 bodies are dicts without "already been archived" nor "is already in progress": the BO cron reads those two strings (`stripos`) as "archived" / "lock held". It lists the domain under "Erreur inattendue" (`HTTP 409:` + detail), one line per update: the domain is not retried while the update runs (phase 1 takes `est_migre_rag = 1` only) and is archived at the first cron after it.
+- **Residual window: reduced, not closed.** From the post-tar re-check to the end of the `rmtree` in `_cleanup_local_data`: a few seconds (~4 s measured on crawl 2519). An update that starts in that window still sees `has_local_data` true (`start_crawl`) and can hit `ENOENT`. Same class as the window the stash keeps after its own re-check (A549).
+
+Tests: `tests/test_archive_in_use_a850.py`.
+
 ## Stash — Free Disk Investigation Workflow
 
 Distinct from archiving. Use stash to **temporarily free local disk** for crawls that failed or were stopped and still need investigation. The data is parked in `gs://{bucket}/stash/` and can be retrieved later via `POST /unstash/{crawl_id}`.
