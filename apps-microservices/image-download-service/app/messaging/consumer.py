@@ -90,6 +90,8 @@ class Consumer:
         await main_queue.bind(exchange, self.routing_key)
         # Bind à l'exchange interne pour les RETRIES (isolé, pas de contamination cross-service)
         await main_queue.bind(internal_exchange, self.internal_routing_key)
+        # A679 3.3 : demandes d'image du BO (POST /products/enqueue), avant l'amélioration et le RAG
+        await main_queue.bind(internal_exchange, 'image_download.demande_bo')
         
         logger.info(f"✅ Queue '{self.queue_name}' declared and bound to '{self.exchange_name}' + '{self.internal_exchange}'.")
         return main_queue

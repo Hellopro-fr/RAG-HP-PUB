@@ -151,6 +151,8 @@ services:
       # L'ENDPOINT POST /logos/{domaine}/derive, lui, est actif des la livraison
       # de l'image, independamment de ce flag : c'est lui qui porte le backfill.
       - ENABLE_LOGO_DERIVE=${ENABLE_LOGO_DERIVE:-false}
+      # A679 3.3 : routes /products/* du BO, 404 tant que ce drapeau ne vaut pas "true"
+      - ENABLE_PRODUCTS_ROUTES=${ENABLE_PRODUCTS_ROUTES:-false}
       # Bornes de protection. Valeurs par defaut mesurees sur une replica a
       # 1 CPU / 2 Go ; les surcharger ici ou dans .env sans avoir mesure la
       # distribution reelle des masters est un risque d'OOM-kill, et un OOM-kill

@@ -16,6 +16,7 @@ from image_download_service.core.archiver import Archiver
 from image_download_service.routers.albums import router as albums_router
 from image_download_service.routers.pages import router as pages_router
 from image_download_service.routers.logos import router as logos_router
+from image_download_service.routers.products import router as products_router
 
 # Configuration du logging uniforme
 logging.basicConfig(
@@ -194,6 +195,10 @@ app.include_router(pages_router)
 # Brancher le routeur Logos Fournisseur (chantier logo fournisseur — toujours actif,
 # miroir pages_router ; POST /logos/enqueue nécessite rabbitmq_connection, GET est stateless)
 app.include_router(logos_router)
+
+# Brancher le routeur Produits du BO (A679 3.3) : 404 tant que ENABLE_PRODUCTS_ROUTES ne vaut
+# pas "true" ; jeton X-Products-Token obligatoire (PRODUCTS_ROUTES_TOKEN, .env de la VM)
+app.include_router(products_router)
 
 # =============================================================================
 # HEALTH
