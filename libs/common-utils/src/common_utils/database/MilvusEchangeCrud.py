@@ -172,7 +172,10 @@ class MilvusEchangeCrud:
         )
         return collection
 
-    def insert_echange(self, datas: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def insert_echange(
+        self, datas: List[Dict[str, Any]], keep_dates: bool = False
+    ) -> Dict[str, Any]:
+        # keep_dates : réservé à update_echange(), qui pose date_ajout d'origine et date_maj
         model_config = ModelConfig()
         model_key = model_config.model_id
 
@@ -192,10 +195,12 @@ class MilvusEchangeCrud:
 
             sanitized_batch = []
             for data in datas:
-                data["date_ajout"] = (
-                    datetime.now().isoformat()
-                )  # ex: "2025-08-18T14:23:45.123456"
-                data["date_maj"] = None
+                if not (keep_dates and data.get("date_ajout")):
+                    data["date_ajout"] = (
+                        datetime.now().isoformat()
+                    )  # ex: "2025-08-18T14:23:45.123456"
+                if not keep_dates:
+                    data["date_maj"] = None
 
                 # Sanitize the record to ensure no None values
                 # This is important for Milvus compatibility
@@ -309,7 +314,11 @@ class MilvusEchangeCrud:
             ids = [int(x.strip()) for x in ids_str.split(",") if x.strip()]
             self.logger.info(f"[{model_key}][Echange] IDs à supprimer: {ids}")
 
-            # 3. Supprimer les anciennes données dans 'echanges'
+            # 3. Lire la date_ajout d'origine (la suppression l'efface), puis supprimer
+            #    les anciennes données dans 'echanges'
+            date_ajout = Utils.read_oldest_date_ajout(
+                self.collection, f"id in {ids}", self.logger
+            )
             delete_result = self.delete_echanges_by_ids(ids)
             if delete_result["status"] == "error":
                 self.logger.error(
@@ -339,13 +348,14 @@ class MilvusEchangeCrud:
                 f"[{model_key}][Echange] Suppression réussie. Réinsertion en cours..."
             )
 
-            # 5. Ajouter date_maj à tous les échanges avant réinsertion
+            # 5. Remettre la date_ajout d'origine et ajouter date_maj avant réinsertion
             date_maj = datetime.now().isoformat()
             for echange in echanges:
+                echange["date_ajout"] = date_ajout
                 echange["date_maj"] = date_maj
 
-            # 6. Réinsérer les nouvelles données
-            insert_result = self.insert_echange(echanges)
+            # 6. Réinsérer les nouvelles données (date_ajout vide => date du jour)
+            insert_result = self.insert_echange(echanges, keep_dates=True)
 
             if insert_result and insert_result.get("status") == "success":
                 # 7. Réinsérer dans la table de correspondance

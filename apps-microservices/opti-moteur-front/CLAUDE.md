@@ -410,9 +410,13 @@ kubectl rollout restart deployment opti-moteur-front
   ceux du BO : l'id doc `{id_produit}_{chunk}` ne porte pas la source, une fiche
   scrapee ecrase le produit BO de meme id. Le filtre vaut aussi pour le calcul
   des orphelins.
-- **Nouveautes et MAJ reperees par `date_ajout`**, pas `date_maj` : common-utils
-  remet `date_maj` a None a chaque ecriture (100 % des lignes vides au
-  30/11/2026). `since` est recule de `SYNC_SINCE_MARGIN_HOURS` (12 h).
+- **Nouveautes et MAJ reperees par `date_ajout` OU `date_maj`** : jusqu'au
+  correctif common-utils (A775), `insert_produits()` remettait `date_maj` a None
+  et `date_ajout` a "maintenant" a chaque ecriture (100 % des `date_maj` vides
+  au 30/11/2026). Depuis, une MAJ garde la `date_ajout` d'origine et pose
+  `date_maj` : les deux termes du filtre sont necessaires. Lignes ecrites avant
+  le correctif : `date_maj` reste vide. `since` est recule de
+  `SYNC_SINCE_MARGIN_HOURS` (12 h).
 - **Purge des orphelins plafonnee** (`SYNC_MAX_ORPHAN_DELETE`, 50 000) : au-dela,
   rien n'est supprime et `ts_orphans_skipped` le signale (mail du cron).
 - `max_orphan_delete=0` sur `/sync/incremental` = compter les orphelins sans
