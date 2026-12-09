@@ -33,7 +33,7 @@ Usage :
     export MILVUS_COLLECTION="produits_3"
     export TS_HOST="localhost"
     export TS_PORT="8108"
-    export TS_API_KEY="hp_poc_2026"
+    export TS_API_KEY="<cle Typesense>"
     export TS_COLLECTION="produits_prod"   # IMPORTANT : cibler la collection prod
 
     # Lancer (estimation : 2-4h selon volume Milvus, ~2.6M chunks)
@@ -43,7 +43,7 @@ Usage :
 
     # Monitoring
     tail -f /tmp/ingest_full.log
-    curl -s -H "X-TYPESENSE-API-KEY: hp_poc_2026" \\
+    curl -s -H "X-TYPESENSE-API-KEY: $TS_API_KEY" \\
       http://localhost:8108/collections/produits_prod \\
       | python3 -c 'import sys,json; print("docs:", json.load(sys.stdin)["num_documents"])'
 
@@ -68,7 +68,7 @@ MILVUS_COLLECTION = os.getenv("MILVUS_COLLECTION", "produits_3")
 
 TS_HOST       = os.getenv("TS_HOST", "localhost")
 TS_PORT       = os.getenv("TS_PORT", "8108")
-TS_KEY        = os.getenv("TS_API_KEY", "hp_poc_2026")
+TS_KEY        = os.environ["TS_API_KEY"]  # obligatoire
 TS_COLLECTION = os.getenv("TS_COLLECTION", "produits_prod")  # PROD par défaut
 
 TS_BATCH = int(os.getenv("TS_BATCH", "1000"))

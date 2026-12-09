@@ -53,7 +53,7 @@ export MILVUS_COLLECTION="produits_3"
 
 export TS_HOST="localhost"
 export TS_PORT="8108"
-export TS_API_KEY="hp_poc_2026"
+export TS_API_KEY="<cle Typesense>"
 
 # CIBLE : meme collection que l'ingestion POC (= merge additif)
 export TS_COLLECTION="produits_scale"
@@ -84,7 +84,7 @@ echo "PID: $!"
 tail -f /tmp/ingest_batch2.log
 
 # Progression Typesense (nombre total de docs)
-curl -s -H "X-TYPESENSE-API-KEY: hp_poc_2026" \
+curl -s -H "X-TYPESENSE-API-KEY: $TS_API_KEY" \
   http://localhost:8108/collections/produits_scale \
   | python3 -c 'import sys,json; d=json.load(sys.stdin); print("num_documents:", d["num_documents"])'
 

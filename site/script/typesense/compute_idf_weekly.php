@@ -60,9 +60,19 @@ function code_http($code)
 // =============================================================================
 // SECURITE : token jetable (cron PHP)
 // =============================================================================
-define('HTTP_TOKEN', 'hp_idfcron_2026_05_22_xZ7q');
+// Jetons lus hors du code : no_read_access/typesense/jetons_typesense.php
+// (fichier propre au serveur, jamais copie dans un depot).
+$JETONS = @include __DIR__ . '/../../no_read_access/typesense/jetons_typesense.php';
+if (!is_array($JETONS) || empty($JETONS['HTTP_COMPUTE_IDF']) || empty($JETONS['ADMIN_TOKEN'])) {
+    code_http(500);
+    echo "CONFIG - fichier de jetons absent ou incomplet\n";
+    exit(1);
+}
+define('HTTP_TOKEN', $JETONS['HTTP_COMPUTE_IDF']);
+define('GKE_ADMIN_TOKEN', $JETONS['ADMIN_TOKEN']);
+unset($JETONS);
 
-if (!$EN_CLI && (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN)) {
+if (!$EN_CLI && (!isset($_GET['token']) || !is_string($_GET['token']) || !hash_equals(HTTP_TOKEN, $_GET['token']))) {
     code_http(403);
     echo "FORBIDDEN - token manquant ou invalide\n";
     exit;
@@ -71,9 +81,8 @@ if (!$EN_CLI && (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN)) {
 // =============================================================================
 // CONFIG
 // =============================================================================
-// Token X-Admin-Token a passer au service GKE. DOIT matcher settings.ADMIN_TOKEN
-// dans app/core/credentials.py cote service Python (defaut : hp_admin_2026_05_22_xZ7q).
-define('GKE_ADMIN_TOKEN', 'hp_admin_2026_05_22_xZ7q');
+// Jeton X-Admin-Token du service GKE (= variable ADMIN_TOKEN du deploiement) :
+// GKE_ADMIN_TOKEN, defini plus haut depuis le fichier de jetons.
 
 $IDF_URL = 'https://api.hellopro.eu/optimoteur-service/admin/compute-idf';
 $STATUS_URL = 'https://api.hellopro.eu/optimoteur-service/admin/compute-idf/status';

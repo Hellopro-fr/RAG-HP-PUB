@@ -8,7 +8,7 @@ services:
       - typesense-data:/data
     command: >-
       --data-dir /data
-      --api-key=hp_poc_2026
+      --api-key=${TS_API_KEY:?}
       --enable-cors
     restart: unless-stopped
 

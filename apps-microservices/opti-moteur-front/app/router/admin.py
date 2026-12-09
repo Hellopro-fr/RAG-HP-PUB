@@ -1,24 +1,19 @@
 """Routes d'administration Typesense."""
 from typing import List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core.credentials import settings
+from app.core.security import require_admin_token
 from app.core.typesense_client import typesense_client
 from app.services.synonyms_service import auto_generate_synonyms
 from app.services import idf_service
 
-router = APIRouter(prefix="/admin", tags=["Admin"])
-
-
-def _check_admin_token(x_admin_token: Optional[str]) -> None:
-    """Verifie le header X-Admin-Token. Raise 403 si invalide."""
-    if not x_admin_token or x_admin_token != settings.ADMIN_TOKEN:
-        raise HTTPException(
-            status_code=403,
-            detail="Missing or invalid X-Admin-Token header",
-        )
+# Toutes les routes /admin exigent l'en-tete X-Admin-Token, sauf celles de
+# `public_router` (lecture seule, sans donnee : statut de la regeneration IDF).
+router = APIRouter(prefix="/admin", tags=["Admin"], dependencies=[Depends(require_admin_token)])
+public_router = APIRouter(prefix="/admin", tags=["Admin"])
 
 
 class SynonymRequest(BaseModel):
@@ -142,7 +137,6 @@ def admin_compute_idf(
     background_tasks: BackgroundTasks,
     collection: Optional[str] = None,
     limit: int = 0,
-    x_admin_token: Optional[str] = Header(None, description="Token jetable"),
 ):
     """
     Lance `scripts/compute_idf.py` en background pour regenerer
@@ -163,8 +157,6 @@ def admin_compute_idf(
       - Automatiquement chaque semaine via cron PHP `compute_idf_weekly.php`
       - En mode debug : `?limit=500000` pour valider la pipeline rapidement
     """
-    _check_admin_token(x_admin_token)
-
     if idf_service.is_running():
         raise HTTPException(
             status_code=429,
@@ -182,7 +174,7 @@ def admin_compute_idf(
     }
 
 
-@router.get(
+@public_router.get(
     "/compute-idf/status",
     summary="Statut de la derniere regeneration IDF",
 )
@@ -195,9 +187,7 @@ def admin_compute_idf_status():
     "/reload-idf",
     summary="Recharger l'IDF depuis GCS (propage l'update entre pods)",
 )
-def admin_reload_idf(
-    x_admin_token: Optional[str] = Header(None, description="Token jetable"),
-):
+def admin_reload_idf():
     """
     Force le re-download de l'IDF depuis GCS et reset le cache du loader.
 
@@ -208,8 +198,6 @@ def admin_reload_idf(
 
     No-op si GCS non configure.
     """
-    _check_admin_token(x_admin_token)
-
     from pathlib import Path
     from app.services import gcs_idf_storage, idf_loader
 

@@ -213,19 +213,19 @@ class TestRoute:
     def test_garde_fou_en_409(self, fake):
         req = sync_router.PurgeScrapesRequest(etape="supprimer")
         with pytest.raises(HTTPException) as e:
-            sync_router.purge_scrapes_endpoint(req, x_sync_token=sync_router.SYNC_TOKEN)
+            sync_router.purge_scrapes_endpoint(req, x_sync_token=settings.SYNC_TOKEN)
         assert e.value.status_code == 409
         assert fake["supprimes"] == []
 
     def test_rattraper_par_la_route(self, fake):
         req = sync_router.PurgeScrapesRequest(etape="rattraper", lot=5, echantillon=2)
-        r = sync_router.purge_scrapes_endpoint(req, x_sync_token=sync_router.SYNC_TOKEN)
+        r = sync_router.purge_scrapes_endpoint(req, x_sync_token=settings.SYNC_TOKEN)
         assert (r.etape, r.perimetre, r.reecrits_produits) == ("rattraper", "absents", 2)
         assert r.exemples_bo_absents == ["7", "19840158"]
 
     def test_reponse_complete(self, fake):
         r = sync_router.purge_scrapes_endpoint(sync_router.PurgeScrapesRequest(),
-                                               x_sync_token=sync_router.SYNC_TOKEN)
+                                               x_sync_token=settings.SYNC_TOKEN)
         assert r.etape == "compter" and r.ts_scrapes_seuls == 3
 
     def test_routes_longues_hors_boucle(self):

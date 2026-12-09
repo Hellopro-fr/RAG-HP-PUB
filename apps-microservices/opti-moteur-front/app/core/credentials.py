@@ -2,6 +2,7 @@
 Settings du microservice opti-moteur-front.
 Conventions alignees avec les autres services RAG-HP-PUB (ZILLIZ_*, .env file).
 """
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -17,7 +18,8 @@ class Settings(BaseSettings):
     TYPESENSE_HOST: str = "localhost"
     TYPESENSE_PORT: str = "8108"
     TYPESENSE_PROTOCOL: str = "http"
-    TYPESENSE_API_KEY: str = "hp_poc_2026"
+    # Obligatoire, sans valeur par defaut : variable d'environnement (ou .env en local).
+    TYPESENSE_API_KEY: str
     TYPESENSE_COLLECTION: str = "produits_prod"
     TYPESENSE_CONNECTION_TIMEOUT: int = 60
 
@@ -69,9 +71,13 @@ class Settings(BaseSettings):
     # --- Service ---
     SERVICE_PORT: int = 8570
 
-    # --- Admin (routes d'administration sensibles : compute-idf, etc.) ---
-    # Token jetable en header X-Admin-Token. A changer en prod via env var.
-    ADMIN_TOKEN: str = "hp_admin_2026_05_22_xZ7q"
+    # --- Jetons d'en-tete (obligatoires, sans valeur par defaut) ---
+    # Variables d'environnement du deploiement (ou .env en local) ; le service
+    # refuse de demarrer si l'une manque ou fait moins de 16 caracteres.
+    # ADMIN_TOKEN : en-tete X-Admin-Token des routes /admin et /ingest.
+    # SYNC_TOKEN  : en-tete X-Sync-Token des routes /sync (cron Ecritel).
+    ADMIN_TOKEN: str = Field(..., min_length=16)
+    SYNC_TOKEN: str = Field(..., min_length=16)
 
     # --- Persistance IDF via GCS (alternative au PVC ReadWriteMany) ---
     # Si defini, le service upload/download idf_nom_produit.json vers/depuis
