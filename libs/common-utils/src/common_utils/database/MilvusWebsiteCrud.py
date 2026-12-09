@@ -432,6 +432,81 @@ class MilvusWebsiteCrud:
             )
             raise
 
+    def delete_website_by_url_and_variant(self, url: str) -> Dict[str, Any]:
+        """
+        Supprime en une seule opération les chunks d'une URL exacte et ceux de sa
+        variante « / final » (hors header/footer).
+        Utilisé pour l'opération d'Upsert des pages standards (A840).
+
+        Variante : même règle que _generate_url_variants() —
+        apps-microservices/api-rest-milvus/app/router/check_urls.py:126-131@28a2ef585
+        (règle recopiée : aucun import inter-services).
+        Variante non sûre (URL faite de '/' seuls, ou URL contenant un guillemet
+        double ou un antislash) : repli sur l'expression exacte de
+        delete_website_by_url(), et "variant" vaut None.
+
+        Args:
+            url: L'URL de la page web à supprimer.
+
+        Returns:
+            Dict avec status success (et la variante supprimée) ou error.
+        """
+        model_config = ModelConfig()
+        model_key = model_config.model_id
+
+        try:
+            self._ensure_connected()
+
+            if not self.collection:
+                return {"status": "error", "message": "Collection non initialisée."}
+
+            if not isinstance(url, str) or not url:
+                logger.warning(f"[{model_key}][siteweb] Suppression par URL et variante sans URL fournie.")
+                return {
+                    "status": "error",
+                    "message": "URL requise pour la suppression.",
+                }
+
+            if url.endswith('/'):
+                v = url.rstrip('/')
+            else:
+                v = url + '/'
+
+            if not v or '"' in url or "\\" in url:
+                logger.warning(
+                    f"[{model_key}][siteweb] Variante non sûre pour l'URL {url} : suppression exacte seule."
+                )
+                expr = f'url == "{url}"'
+                v = None
+            else:
+                expr = f'url == "{url}" || (url == "{v}" && page_type not in ["header", "footer"])'
+            logger.debug(
+                f"[{model_key}][siteweb] Suppression des anciens chunks (URL et variante) avec expression: {expr}"
+            )
+
+            self.collection.delete(expr, timeout=30)
+            self.collection.flush()
+
+            logger.info(f"[{model_key}] Suppression par URL et variante terminée avec succès.")
+
+            return {
+                "status": "success",
+                "message": f"Chunks pour l'URL {url} et sa variante {v} supprimés.",
+                "variant": v,
+            }
+
+        except MilvusException as e:
+            self.collection = None  # Force reconnection on next call
+            logger.error(
+                f"[{model_key}][siteweb] Erreur Milvus lors de la suppression par URL et variante : {e}", exc_info=True
+            )
+            raise
+        except Exception as e:
+            self.logger.error(
+                f"[{model_key}][siteweb] Suppression par URL et variante : {e}", exc_info=True
+            )
+            raise
+
     def delete_website_by_domain_and_page_type(
         self, domaine: str, page_type: str
     ) -> Dict[str, Any]:
