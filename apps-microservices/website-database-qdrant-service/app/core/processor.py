@@ -25,7 +25,10 @@ def _do_milvus_operations(websites, bdd, collection, base_vectorielle, url, page
         else:
             # Pages standard : supprimer par URL
             logger.debug(f"Upsert: Suppression des anciens chunks pour l'URL '{url}'...")
-            base_vectorielle.delete_website_by_url(url=url)
+            if str(bdd).lower() == "milvus":
+                base_vectorielle.delete_website_by_url_and_variant(url=url)
+            else:
+                base_vectorielle.delete_website_by_url(url=url)
     except Exception as e:
         logger.warning(f"Avertissement lors de la suppression pré-upsert pour '{url}': {e}. Poursuite avec l'insertion...", exc_info=True)
 
