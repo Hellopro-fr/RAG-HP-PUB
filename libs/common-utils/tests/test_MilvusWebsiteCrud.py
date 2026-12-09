@@ -120,3 +120,72 @@ def test_milvus_exception_wrapped_with_context():
 
     assert excinfo.value.__cause__ is original
     assert crud.collection is None  # forces reconnection on next call
+
+
+def test_url_and_variant_delete_adds_trailing_slash():
+    crud = _make_crud()
+
+    result = crud.delete_website_by_url_and_variant("https://ex.fr/a")
+
+    crud.collection.delete.assert_called_once_with(
+        'url == "https://ex.fr/a" || (url == "https://ex.fr/a/" && page_type not in ["header", "footer"])',
+        timeout=30,
+    )
+    crud.collection.flush.assert_called_once_with()
+    assert result["status"] == "success"
+    assert result["variant"] == "https://ex.fr/a/"
+
+
+def test_url_and_variant_delete_strips_trailing_slashes():
+    crud = _make_crud()
+
+    result = crud.delete_website_by_url_and_variant("https://ex.fr/a//")
+
+    crud.collection.delete.assert_called_once_with(
+        'url == "https://ex.fr/a//" || (url == "https://ex.fr/a" && page_type not in ["header", "footer"])',
+        timeout=30,
+    )
+    crud.collection.flush.assert_called_once_with()
+    assert result["status"] == "success"
+    assert result["variant"] == "https://ex.fr/a"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["/", 'https://ex.fr/a"b', "https://ex.fr/a\\b"],
+    ids=["slashes_only", "double_quote", "backslash"],
+)
+def test_url_and_variant_delete_falls_back_to_exact(url):
+    crud = _make_crud()
+
+    result = crud.delete_website_by_url_and_variant(url)
+
+    crud.collection.delete.assert_called_once_with(f'url == "{url}"', timeout=30)
+    crud.collection.flush.assert_called_once_with()
+    assert result["status"] == "success"
+    assert result["variant"] is None
+    # Same expression as today's exact delete, read from the existing method.
+    reference = _make_crud()
+    reference.delete_website_by_url(url)
+    assert crud.collection.delete.call_args == reference.collection.delete.call_args
+
+
+def test_url_and_variant_delete_refuses_empty_url():
+    crud = _make_crud()
+
+    result = crud.delete_website_by_url_and_variant("")
+
+    assert result["status"] == "error"
+    crud.collection.delete.assert_not_called()
+
+
+def test_url_and_variant_delete_milvus_exception_resets_collection():
+    original = MilvusException("boom")
+    crud = _make_crud()
+    crud.collection.delete.side_effect = original
+
+    with pytest.raises(MilvusException) as excinfo:
+        crud.delete_website_by_url_and_variant("https://ex.fr/a")
+
+    assert excinfo.value is original
+    assert crud.collection is None  # forces reconnection on next call
