@@ -3,8 +3,9 @@ Sync incremental Milvus -> Typesense.
 
 Pour chaque appel :
   1. Upsert (insert/update) les produits BO de Milvus ajoutes ou mis a jour
-     depuis `since` (champ date_ajout, cf app/utils/milvus_filters.py :
-     date_maj est toujours vide). Couvre les NOUVEAUX et les MAJ.
+     depuis `since` (date_ajout OU date_maj, cf app/utils/milvus_filters.py :
+     date_maj n'est posee que depuis le correctif common-utils A775).
+     Couvre les NOUVEAUX et les MAJ.
   2. Supprime de Typesense les produits qui ne sont plus en Milvus
      (= orphelins, comparaison full ids), dans la limite de
      SYNC_MAX_ORPHAN_DELETE.

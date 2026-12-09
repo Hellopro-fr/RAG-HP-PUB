@@ -2,7 +2,8 @@
 
 Verifie les 3 corrections du 2026-11-30 :
   - seuls les produits BO sont lus (source == "BO"), y compris pour les orphelins ;
-  - les nouveautes / MAJ sont reperees par date_ajout (date_maj est toujours vide) ;
+  - les nouveautes / MAJ sont reperees par date_ajout OU date_maj (date_maj posee
+    seulement depuis le correctif common-utils A775) ;
   - au-dela de max_orphan_delete, la purge ne supprime rien et le signale.
 """
 import asyncio
