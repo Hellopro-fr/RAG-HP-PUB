@@ -616,6 +616,30 @@ def test_appliquer_sans_dossier_de_sauvegarde_arret_avant_tout_branchement(netto
     assert "Arrêt : dossier de sauvegarde %s absent ou en lecture seule" % absent in capsys.readouterr().out
 
 
+class ErreurSansArgs(Exception):
+    """Comme MilvusException : args vides, motif dans str() ; son repr serait « ErreurSansArgs() »."""
+
+    def __init__(self, message):
+        super().__init__()
+        self.message = message
+
+    def __str__(self):
+        return "<ErreurSansArgs: (code=2, message=%s)>" % self.message
+
+
+def test_arret_donne_le_motif_d_une_erreur_milvus(nettoyage, monkeypatch, capsys):
+    assert nettoyage._motif(RuntimeError("Milvus indisponible")) == "RuntimeError('Milvus indisponible')"
+    assert nettoyage._motif(TimeoutError()) == "TimeoutError()"
+
+    def brancher(*args, **kwargs):
+        raise ErreurSansArgs("Fail connecting to server")
+
+    monkeypatch.setattr(nettoyage, "_connecter_redis", lambda: None)
+    monkeypatch.setattr(nettoyage, "_brancher", brancher)
+    assert nettoyage.main(["--domaine", DOMAINE]) == 2
+    assert "Arrêt : <ErreurSansArgs: (code=2, message=Fail connecting to server)>" in capsys.readouterr().out
+
+
 # --- Retour arrière (--restaurer) --------------------------------------------------------------------------------
 
 def test_restaurer_remet_les_pages_comme_avant(nettoyage, tmp_path):

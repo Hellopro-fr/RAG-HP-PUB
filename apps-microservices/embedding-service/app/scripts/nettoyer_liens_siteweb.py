@@ -100,11 +100,17 @@ _RE_MAIL = re.compile(
 _RE_TEL = re.compile(r"[(]tel:([^)]*)[)]")
 
 
+def _motif(e: BaseException) -> str:
+    """Exception lisible dans un message : son repr, sauf quand ses args sont vides. Une MilvusException garde son
+    code et son message hors des args : son repr est « MilvusException() », son str donne le motif."""
+    return repr(e) if e.args else (str(e) or repr(e))
+
+
 class EcritureInterrompue(Exception):
     """Erreur pendant l'écriture d'une page : le script s'arrête et donne les ids à vérifier."""
 
     def __init__(self, page, anciens, nouveaux, cause):
-        super().__init__("%s (%s) : %r" % (page.url, page.page_type, cause))
+        super().__init__("%s (%s) : %s" % (page.url, page.page_type, _motif(cause)))
         self.anciens = sorted(anciens)
         self.nouveaux = sorted(nouveaux)
 
@@ -502,7 +508,7 @@ async def _sous_verrou(domaine, verrou, travail):
             try:
                 verrou.rendre()
             except Exception as e:
-                logger.warning("verrou %s non rendu (%r) : il expirera seul", verrou.cle, e)
+                logger.warning("verrou %s non rendu (%s) : il expirera seul", verrou.cle, _motif(e))
 
 
 def _verrou_tenu(verrou) -> bool:
@@ -512,7 +518,7 @@ def _verrou_tenu(verrou) -> bool:
     try:
         return bool(verrou.prolonger())
     except Exception as e:
-        logger.warning("prolongation du verrou impossible : %r", e)
+        logger.warning("prolongation du verrou impossible : %s", _motif(e))
         return False
 
 
@@ -551,8 +557,8 @@ async def _nettoyer(domaine, appliquer, stock, emb, garde, verrou, pause, dormir
                     sauvegarde.chemin, sauvegarde.nb_morceaux, sauvegarde.nb_pages)
         except Exception as e:
             code = 2
-            erreur = ("sauvegarde impossible (%r) : rien n'est écrit" if appliquer
-                      else "relecture des morceaux d'origine impossible (%r) : --appliquer n'écrira rien") % (e,)
+            erreur = ("sauvegarde impossible (%s) : rien n'est écrit" if appliquer
+                      else "relecture des morceaux d'origine impossible (%s) : --appliquer n'écrira rien") % _motif(e)
     if appliquer and code == 0 and a_reecrire:
         debut_ecriture = horloge()
         for n, page in enumerate(a_reecrire, 1):
@@ -563,7 +569,7 @@ async def _nettoyer(domaine, appliquer, stock, emb, garde, verrou, pause, dormir
                 break
             except Exception as e:
                 page.etat, code = "erreur", 1
-                erreur = "%s (%s) : %r ; rien n'est écrit pour cette page" % (page.url, page.page_type, e)
+                erreur = "%s (%s) : %s ; rien n'est écrit pour cette page" % (page.url, page.page_type, _motif(e))
                 break
             logger.info("page %d/%d %s%s | %s | %s", n, len(a_reecrire), page.etat,
                         " (%s)" % page.raison if page.raison else "", page.page_type, page.url)
@@ -576,7 +582,7 @@ async def _nettoyer(domaine, appliquer, stock, emb, garde, verrou, pause, dormir
         try:
             apres = stock.lire_domaine(domaine)
         except Exception as e:
-            logger.warning("relecture du domaine impossible : %r", e)
+            logger.warning("relecture du domaine impossible : %s", _motif(e))
             apres = None
     rapport = rediger_rapport(domaine, appliquer, pages, lignes, laisses, apres, horloge() - debut, duree_ecriture,
                               code, erreur, note)
@@ -606,7 +612,7 @@ async def _restaurer(domaine, appliquer, stock, sauvees, fichier, garde, verrou,
             break
         except Exception as e:
             page.etat, code = "erreur", 1
-            erreur = "%s (%s) : %r ; rien n'est écrit pour cette page" % (page.url, page.page_type, e)
+            erreur = "%s (%s) : %s ; rien n'est écrit pour cette page" % (page.url, page.page_type, _motif(e))
             break
         logger.info("page %d/%d %s%s | %s | %s", n, len(pages), page.etat,
                     " (%s)" % page.raison if page.raison else "", page.page_type, page.url)
@@ -743,7 +749,7 @@ def _connecter_redis():
         client.ping()
         return client
     except Exception as e:
-        logger.warning("Redis injoignable : %r", e)
+        logger.warning("Redis injoignable : %s", _motif(e))
         return None
 
 
@@ -788,7 +794,7 @@ async def _executer(args) -> int:
     try:
         stock, emb, garde = _brancher(client_redis, args.appliquer, vecteurs=sauvees is None)
     except Exception as e:
-        print("Arrêt : %r" % e)
+        print("Arrêt : %s" % _motif(e))
         return 2
     verrou = None
     if client_redis is None:
@@ -805,7 +811,7 @@ async def _executer(args) -> int:
                                            sauvegarde=sauvegarde)
     except Exception as e:
         logger.exception("arrêt sur erreur")
-        print("Arrêt sur erreur : %r" % e)
+        print("Arrêt sur erreur : %s" % _motif(e))
         return 1
     print(rapport)
     return code
