@@ -52,21 +52,30 @@ require_once($_SERVER['DOCUMENT_ROOT'] . "fonctions/fonctions_generales.php");
 define('SYNC_API_URL',          'https://api.hellopro.eu/optimoteur-service/sync/incremental');
 define('AUTO_GEN_SYNONYMS_URL', 'https://api.hellopro.eu/optimoteur-service/admin/synonyms/auto-generate');
 
-// Token d'auth (header X-Sync-Token). Doit matcher SYNC_TOKEN dans app/router/sync.py
-// CHANGER avant de mettre en prod.
-define('SYNC_TOKEN', 'hp_sync_2026_04_30_xZ7q');
-
 // Mail destinataire pour la notification
 define('NOTIFICATION_EMAIL', 'tandriatsiferantsoa@hellopro.fr');
 
-// Securite : token d'access HTTP pour eviter les declenchements externes
-// (different du SYNC_TOKEN utilise pour l'API VM)
-define('HTTP_TOKEN', 'hp_cron_2026_04_30_xZ7q');
+// SYNC_TOKEN  : en-tete X-Sync-Token du service (= variable SYNC_TOKEN du deploiement GKE)
+// ADMIN_TOKEN : en-tete X-Admin-Token du service (= variable ADMIN_TOKEN), pour /admin/synonyms
+// HTTP_TOKEN  : parametre ?token= de cette page (propre a Ecritel)
+// Jetons lus hors du code : no_read_access/typesense/jetons_typesense.php
+// (fichier propre au serveur, jamais copie dans un depot).
+$JETONS = @include __DIR__ . '/../../no_read_access/typesense/jetons_typesense.php';
+if (!is_array($JETONS) || empty($JETONS['SYNC_TOKEN']) || empty($JETONS['ADMIN_TOKEN']) || empty($JETONS['HTTP_SYNC_TYPESENSE'])) {
+    http_response_code(500);
+    header('Content-Type: text/plain');
+    echo "CONFIG - fichier de jetons absent ou incomplet\n";
+    exit(1);
+}
+define('SYNC_TOKEN', $JETONS['SYNC_TOKEN']);
+define('ADMIN_TOKEN', $JETONS['ADMIN_TOKEN']);
+define('HTTP_TOKEN', $JETONS['HTTP_SYNC_TYPESENSE']);
+unset($JETONS);
 
 // =============================================================================
 // SECURITE : verifier le token HTTP
 // =============================================================================
-if (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN) {
+if (!isset($_GET['token']) || !is_string($_GET['token']) || !hash_equals(HTTP_TOKEN, $_GET['token'])) {
     http_response_code(403);
     header('Content-Type: text/plain');
     echo "FORBIDDEN - token manquant ou invalide\n";
@@ -218,7 +227,8 @@ try {
         $syn_response = api_call(
             AUTO_GEN_SYNONYMS_URL,
             'POST',
-            null  // pas de body (les params sont en query string si besoin)
+            null,  // pas de body (les params sont en query string si besoin)
+            ['X-Admin-Token: ' . ADMIN_TOKEN]
         );
         $syn_http = $syn_response['http_code'];
         $syn_body = $syn_response['body'];

@@ -48,6 +48,13 @@ BM25 sur des tokens fortuits (ex: "18V" qui matche des batteries pour requete
 - Settings via `pydantic_settings.BaseSettings` et `.env` file.
 - Env vars Milvus : `ZILLIZ_URI`, `ZILLIZ_PORT`, `ZILLIZ_USER`, `ZILLIZ_PASSWORD`
   (meme que `api-rest-milvus`, `database-recherche-service`, etc).
+- Secrets `TYPESENSE_API_KEY`, `ADMIN_TOKEN`, `SYNC_TOKEN` : variables d'environnement
+  obligatoires, jamais de valeur par defaut dans le code ni dans la doc (le service
+  refuse de demarrer sans elles ; jetons de 16 caracteres minimum).
+  `ADMIN_TOKEN` = en-tete `X-Admin-Token`, exige sur toutes les routes `/admin` et
+  `/ingest` sauf `GET /admin/compute-idf/status` (`app/core/security.py`, test
+  `tests/test_security.py` qui echoue si une route est ajoutee sans protection).
+  `SYNC_TOKEN` = en-tete `X-Sync-Token` des routes `/sync`.
 - Singleton pattern pour les connecteurs (comme `milvus_connector` dans
   graph-rag-milvus-service).
 - Async I/O via `asyncio.to_thread` pour wrap le pymilvus sync.
@@ -340,7 +347,7 @@ Le dict IDF doit etre regenere apres :
 ```bash
 # Trigger en background (~2-5 min, retour immediat)
 curl -X POST "https://api.hellopro.eu/optimoteur-service/admin/compute-idf" \
-  -H "X-Admin-Token: hp_admin_2026_05_22_xZ7q" \
+  -H "X-Admin-Token: $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{}'
 # -> {"status":"started","collection":"produits_prod","note":"..."}
@@ -388,9 +395,11 @@ Si `GCS_IDF_BUCKET` est vide, persistance desactivee, fallback fichier local.
 - Appelle 5x `/admin/reload-idf` pour propager aux differents pods via LB
 - Logge le resultat (status + duree + nb pods reloaded)
 
-Configurer cron Ecritel :
+Cote Ecritel, les jetons (`?token=` de la page, `X-Admin-Token` du service) sont lus
+dans un fichier de configuration hors du code (voir l'en-tete du script). Lancement
+conseille en ligne de commande, sans jeton dans l'URL :
 ```
-0 4 * * 0 wget -qO- "https://script.hellopro.fr/script/typesense/compute_idf_weekly.php?token=hp_idfcron_2026_05_22_xZ7q"
+php script/typesense/compute_idf_weekly.php
 ```
 
 ### CLI (toujours dispo, via kubectl exec sur le pod)

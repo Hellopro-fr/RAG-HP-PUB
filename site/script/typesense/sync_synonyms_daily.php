@@ -40,9 +40,19 @@ header('Content-Type: text/plain; charset=UTF-8');
 // =============================================================================
 // SECURITE : token jetable
 // =============================================================================
-define('HTTP_TOKEN', 'hp_synsync_2026_04_30_xZ7q');
+// Jetons lus hors du code : no_read_access/typesense/jetons_typesense.php
+// (fichier propre au serveur, jamais copie dans un depot).
+$JETONS = @include __DIR__ . '/../../no_read_access/typesense/jetons_typesense.php';
+if (!is_array($JETONS) || empty($JETONS['HTTP_SYNC_SYNONYMS']) || empty($JETONS['ADMIN_TOKEN'])) {
+    http_response_code(500);
+    echo "CONFIG - fichier de jetons absent ou incomplet\n";
+    exit(1);
+}
+define('HTTP_TOKEN', $JETONS['HTTP_SYNC_SYNONYMS']);
+define('ADMIN_TOKEN', $JETONS['ADMIN_TOKEN']);
+unset($JETONS);
 
-if (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN) {
+if (!isset($_GET['token']) || !is_string($_GET['token']) || !hash_equals(HTTP_TOKEN, $_GET['token'])) {
     http_response_code(403);
     echo "FORBIDDEN - token manquant ou invalide\n";
     exit;
@@ -51,6 +61,9 @@ if (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN) {
 // =============================================================================
 // CONFIG
 // =============================================================================
+// 2026-05-13 : Migration -> GKE via bascule au niveau API gateway VM (Option B).
+// Tafita modifie /optimoteur-service pour qu'il pointe vers GKE.
+// Cote PHP, aucun changement : on utilise la meme URL publique.
 $SYNONYMS_URL = 'https://api.hellopro.eu/optimoteur-service/admin/synonyms';
 $CACHE_FILE   = $_SERVER['DOCUMENT_ROOT'] . 'fichiers_communs_bo_front/hellopro_fr/typesense_synonyms.json';
 $CACHE_DIR    = dirname($CACHE_FILE);
@@ -84,6 +97,7 @@ if (!is_dir($CACHE_DIR)) {
 // =============================================================================
 $ch = curl_init($SYNONYMS_URL);
 curl_setopt_array($ch, [
+    CURLOPT_HTTPHEADER     => ['X-Admin-Token: ' . ADMIN_TOKEN],
     CURLOPT_RETURNTRANSFER => true,
     CURLOPT_TIMEOUT        => $TIMEOUT_SEC,
     CURLOPT_CONNECTTIMEOUT => 10,

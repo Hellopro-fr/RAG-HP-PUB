@@ -29,7 +29,7 @@ Usage :
     export MILVUS_PASSWORD="$ZILLIZ_PASSWORD"
     export TS_HOST="localhost"
     export TS_PORT="8108"
-    export TS_API_KEY="hp_poc_2026"
+    export TS_API_KEY="<cle Typesense>"
     export TS_COLLECTION="produits_prod"
 
     cd vm
@@ -53,7 +53,7 @@ MILVUS_COLLECTION = os.getenv("MILVUS_COLLECTION", "produits_3")
 
 TS_HOST       = os.getenv("TS_HOST", "localhost")
 TS_PORT       = os.getenv("TS_PORT", "8108")
-TS_KEY        = os.getenv("TS_API_KEY", "hp_poc_2026")
+TS_KEY        = os.environ["TS_API_KEY"]  # obligatoire
 TS_COLLECTION = os.getenv("TS_COLLECTION", "produits_prod")
 
 # Produits BO seulement (cf docstring). Vide = tous les produits Milvus.

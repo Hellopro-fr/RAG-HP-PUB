@@ -1,37 +1,44 @@
 #!/bin/bash
-# Cron quotidien d'ingestion Solr (lance par crontab Linkbynet).
-#
-# 2026-04-30 : ajout core0 (V2 = text_fr) en parallele du V1 historique.
-# Le V2 utilise un wrapper HTTP qui appelle 02_alimente_core_v2.php en mode
-# CLI simule (full-reindex par defaut).
-#
-# Tant que le swap V2 -> V1 n'est pas fait (cf 04_swap_cores.sh), on alimente
-# les 2 cores en parallele : V1 (hellopro_produit) reste actif pour le trafic
-# par defaut, V2 (core0) est utilise par les requetes ?core_v2=1 et tests.
 
-# === V1 (legacy, core hellopro_produit) ===
+# Les jetons ?token= des pages sont lus hors du code, dans
+# no_read_access/typesense/jetons_typesense.php (jamais copie dans un depot).
+# Verifier qu'ils sont lisibles, sans rien lancer : bash moteur_solr.sh --verifier
+JETONS="$(cd "$(dirname "$0")/../.." && pwd)/no_read_access/typesense/jetons_typesense.php"
+jeton() {
+    sed -n "s/^[[:space:]]*'$1'[[:space:]]*=>[[:space:]]*'\([A-Za-z0-9_-]*\)'.*/\1/p" "$JETONS" 2>/dev/null | head -n 1
+}
+CLES="HTTP_INGESTION_SOLR_V2 HTTP_SYNC_TYPESENSE HTTP_SYNC_SYNONYMS HTTP_AUTO_GEN_SYNONYMS HTTP_SEED_SYNONYMS"
+if [ "$1" = "--verifier" ]; then
+    for k in $CLES; do
+        if [ -n "$(jeton "$k")" ]; then echo "$k : OK"; else echo "$k : ABSENT"; fi
+    done
+    echo "Fichier : $JETONS"
+    exit 0
+fi
+for k in $CLES; do
+    [ -n "$(jeton "$k")" ] || echo "moteur_solr.sh : jeton $k introuvable dans $JETONS" >&2
+done
+T_SOLR_V2=$(jeton HTTP_INGESTION_SOLR_V2)
+T_SYNC_TYPESENSE=$(jeton HTTP_SYNC_TYPESENSE)
+T_SYNC_SYNONYMS=$(jeton HTTP_SYNC_SYNONYMS)
+T_AUTO_GEN=$(jeton HTTP_AUTO_GEN_SYNONYMS)
+T_SEED=$(jeton HTTP_SEED_SYNONYMS)
+
 $LAUNCHER /usr/local/linkbynet/scripts/cron/wget https://script.hellopro.fr/script/annuaire/mt_solr/alimente_core_hellopro_produit.php&
 $LAUNCHER /usr/local/linkbynet/scripts/cron/wget https://script.hellopro.fr/script/annuaire/mt_solr/alimente_core_hellopro_societe.php&
 $LAUNCHER /usr/local/linkbynet/scripts/cron/wget https://script.hellopro.fr/script/annuaire/mt_solr/alimente_core_hellopro_di.php&
 
-# === V2 (core0, text_fr stemmer) ===
-# Wrapper HTTP qui execute 02_alimente_core_v2.php avec --full-reindex.
-# Le wrapper est dans /script/annuaire/mt_solr/v2/ (avec les autres scripts V2).
-# Token jetable hardcode dans le wrapper (a changer avant prod).
-$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/annuaire/mt_solr/v2/alimente_core_v2_http.php?token=hp_v2_2026_04_30_xZ7q"&
+# === V2 (core0, text_fr stemmer) - delta J-1 ===
+$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/annuaire/mt_solr/v2/alimente_core_v2_http.php?token=${T_SOLR_V2}&no_full_reindex=1" &
 
-# === Sync Typesense quotidien (Milvus -> Typesense via API VM) ===
-# Appelle l'API VM /sync/incremental qui :
-#   1. Upsert produits Milvus modifies depuis 24h (NEW + UPDATED)
-#   2. Supprime les orphelins Typesense (DELETED en Milvus)
-# Email de notification a la fin (succes ou echec).
-$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/rag/sync_typesense_daily.php?token=hp_cron_2026_04_30_xZ7q"&
+# === Sync Typesense quotidien (Milvus -> Typesense via api.hellopro.eu) ===
+$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/rag/sync_typesense_daily.php?token=${T_SYNC_TYPESENSE}"&
 
-# === Synonymes Typesense ===
-# Quotidien : sync_synonyms_daily.php pull le cache local depuis l'API VM.
-# Hebdo (lundi) : auto_generate_synonyms_weekly.php regenere les synonymes
-# depuis le catalogue Typesense. La logique daily/weekly est dans le script.
-$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/typesense/sync_synonyms_daily.php?token=hp_synsync_2026_04_30_xZ7q"&
+# === Synonymes Typesense - sync quotidien (pull cache local) ===
+$LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/typesense/sync_synonyms_daily.php?token=${T_SYNC_SYNONYMS}"&
+
+# === Synonymes Typesense - regen hebdo (lundi uniquement) ===
 if [ $(date +%u) -eq 1 ]; then
-    $LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/typesense/auto_generate_synonyms_weekly.php?token=hp_syngen_2026_04_30_xZ7q"&
+    $LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/typesense/auto_generate_synonyms_weekly.php?token=${T_AUTO_GEN}"&
+    $LAUNCHER /usr/local/linkbynet/scripts/cron/wget "https://script.hellopro.fr/script/typesense/seed_synonyms_metier.php?token=${T_SEED}"&
 fi
