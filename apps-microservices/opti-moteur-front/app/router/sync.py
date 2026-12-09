@@ -4,17 +4,12 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
 from pydantic import BaseModel, Field
 
+from app.core.security import check_sync_token
 from app.services.purge_service import PurgeRefusee, purge_scrapes
 from app.services.sync_service import sync_incremental
 
 
 router = APIRouter(prefix="/sync", tags=["Sync"])
-
-
-# Token jetable pour authentifier les appels du cron Ecritel.
-# À changer en prod via env var SYNC_TOKEN.
-import os
-SYNC_TOKEN = os.getenv("SYNC_TOKEN", "hp_sync_2026_04_30_xZ7q")
 
 
 class SyncRequest(BaseModel):
@@ -83,8 +78,7 @@ def sync_incremental_endpoint(
     Securite : header `X-Sync-Token` requis.
     Duree typique : 5-30 minutes selon le volume de modifs.
     """
-    if x_sync_token != SYNC_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid or missing X-Sync-Token header")
+    check_sync_token(x_sync_token)
 
     try:
         result = sync_incremental(
@@ -179,8 +173,7 @@ def purge_scrapes_endpoint(
     appels) et traite au plus `lot` elements. Duree : quelques minutes par appel.
     409 = garde-fou declenche, rien n'a ete modifie.
     """
-    if x_sync_token != SYNC_TOKEN:
-        raise HTTPException(status_code=403, detail="Invalid or missing X-Sync-Token header")
+    check_sync_token(x_sync_token)
     try:
         return PurgeScrapesResponse(**purge_scrapes(
             etape=req.etape,

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Inspect categorie distribution in Typesense produits_20k collection."""
+import os
+
 import typesense
 
 client = typesense.Client({
-    "api_key": "hp_poc_2026",
+    "api_key": os.environ["TS_API_KEY"],
     "nodes": [{"host": "localhost", "port": "8108", "protocol": "http"}],
     "connection_timeout_seconds": 10,
 })

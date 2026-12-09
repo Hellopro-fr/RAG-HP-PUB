@@ -108,7 +108,7 @@ Pour en ajouter : demander à embedder via MCP `rag_embed_text` puis merger dans
 ```bash
 docker stats typesense-200k              # RAM + CPU en temps reel
 docker exec typesense-200k df -h /data   # disque
-curl -s http://localhost:8108/stats.json -H "X-TYPESENSE-API-KEY: hp_poc_2026" | jq
+curl -s http://localhost:8108/stats.json -H "X-TYPESENSE-API-KEY: $TS_API_KEY" | jq
 ```
 
 ## Cleanup
