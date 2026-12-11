@@ -62,8 +62,8 @@ type cachedBool struct {
 
 // Neo4jAccess decides service-level access to restricted servers. A backend
 // is restricted when its mcp_servers.template_slug names a template whose
-// runner is "neo4j", or when its tool_prefix is "hellodata" (the buyer
-// export service, docs/superpowers/specs/2026-09-28-mcp-hellodata-server-authorizations-design.md).
+// runner is "neo4j", or when identityRecheck(tool_prefix) holds (hellodata, the buyer
+// export service, or qualif; docs/superpowers/specs/2026-09-28-mcp-hellodata-server-authorizations-design.md).
 // A restricted backend is reachable only by gateway admins and by holders of
 // a server_authorizations row for that exact server. A nil *Neo4jAccess
 // allows everything.
@@ -95,8 +95,8 @@ func NewNeo4jAccess(t templateRunnerLookup, s serverAccessKeysLookup, u gatewayU
 	}
 }
 
-// Restricted reports whether b is a Neo4j template instance or the hellodata
-// backend. Lookup errors and a missing template row count as restricted
+// Restricted reports whether b is a Neo4j template instance or an
+// identityRecheck backend (hellodata, qualif). Lookup errors and a missing template row count as restricted
 // (fail-closed).
 func (a *Neo4jAccess) Restricted(b *BackendServer) bool {
 	if a == nil || b == nil {
@@ -164,12 +164,12 @@ func (a *Neo4jAccess) DenialSlug(b *BackendServer) string {
 	return keys.templateSlug
 }
 
-// restricted: a hellodata prefix (hint or row) restricts at once; otherwise
+// restricted: an identityRecheck prefix (hint or row) restricts at once; otherwise
 // a template slug (hint or row) restricts when its runner is Neo4j. A
 // template instance is never the hellodata backend, so a non-empty slug hint
 // skips the row lookup as before.
 func (a *Neo4jAccess) restricted(serverID, slugHint, prefixHint string) bool {
-	if prefixHint == hellodataToolPrefix {
+	if identityRecheck(prefixHint) {
 		return true
 	}
 	slug := slugHint
@@ -178,7 +178,7 @@ func (a *Neo4jAccess) restricted(serverID, slugHint, prefixHint string) bool {
 		if !ok {
 			return true
 		}
-		if keys.toolPrefix == hellodataToolPrefix {
+		if identityRecheck(keys.toolPrefix) {
 			return true
 		}
 		slug = keys.templateSlug

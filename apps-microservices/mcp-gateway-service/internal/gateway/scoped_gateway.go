@@ -52,6 +52,14 @@ const bddToolPrefix = "bdd"
 // grant) and posts the end-user's identity so the service re-checks it.
 const hellodataToolPrefix = "hellodata"
 
+// identityRecheck is true for the backends that re-check the gateway's access
+// decision from the X-End-User-* headers: mcp-hellodata-service and
+// mcp-qualification-service. Same treatment for both: restricted to admins and
+// grant holders, live per-caller tools/list, identity headers on every call.
+func identityRecheck(prefix string) bool {
+	return prefix == hellodataToolPrefix || prefix == "qualif"
+}
+
 // Identity headers. X-End-User-Email already existed as a literal on the
 // Zoho path (injectZohoIdentity); it is named here and the literal is
 // replaced with the constant. X-End-User-Granted is posted to hellodata
@@ -467,7 +475,7 @@ func (sg *ScopedGateway) fetchZohoTools(ctx context.Context, b *BackendServer) [
 func (sg *ScopedGateway) hellodataBackendsInScope(allowedIDs map[string]bool) []*BackendServer {
 	var out []*BackendServer
 	for _, s := range sg.registry.All() {
-		if allowedIDs[s.ID] && s.ToolPrefix == hellodataToolPrefix {
+		if allowedIDs[s.ID] && identityRecheck(s.ToolPrefix) {
 			out = append(out, s)
 		}
 	}
@@ -625,7 +633,7 @@ func (sg *ScopedGateway) requestHeadersFor(ctx context.Context, backend *Backend
 		// hellodata authenticates on these headers, it is not filtered by
 		// them: dropping the identity here would make the grant refuse the
 		// very caller it authorizes.
-		if backend.ToolPrefix == hellodataToolPrefix {
+		if identityRecheck(backend.ToolPrefix) {
 			sg.injectHellodataIdentity(ctx, headers, true)
 		}
 		return headers
@@ -646,8 +654,10 @@ func (sg *ScopedGateway) requestHeadersFor(ctx context.Context, backend *Backend
 			sg.injectRingoverHeader(ctx, headers)
 		case bddToolPrefix:
 			sg.injectBDDHeader(ctx, headers)
-		case hellodataToolPrefix:
-			sg.injectHellodataIdentity(ctx, headers, false)
+		default:
+			if identityRecheck(backend.ToolPrefix) {
+				sg.injectHellodataIdentity(ctx, headers, false)
+			}
 		}
 	}
 	return headers
