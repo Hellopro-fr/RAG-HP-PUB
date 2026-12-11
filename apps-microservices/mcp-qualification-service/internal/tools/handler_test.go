@@ -7,7 +7,12 @@ import (
 	"testing"
 
 	"mcp-qualification/internal/mcp"
+	"mcp-qualification/internal/qualif"
 )
+
+// Handler dont le BO est injoignable : suffisant pour les tests qui ne
+// doivent faire aucun appel reseau.
+func nouveauTest() *Handler { return Nouveau(qualif.Nouveau("http://127.0.0.1:1", "t")) }
 
 func req(methode string, params string) mcp.Requete {
 	return mcp.Requete{JSONRPC: "2.0", ID: json.RawMessage(`1`),
@@ -26,31 +31,31 @@ func nbOutils(t *testing.T, r mcp.Reponse) int {
 	return len(out.Tools)
 }
 
-// Pas d'outil encore : admin et grant voient une liste vide, comme les
-// autres. La difference avec un refus se voit a tools/call ci-dessous.
+// Admin et grant voient les 3 outils ; les autres, aucun.
 func TestToolsList_VariableSelonLAppelant(t *testing.T) {
-	h := Nouveau()
+	h := nouveauTest()
 	cas := []struct {
 		nom string
 		id  Identite
+		n   int
 	}{
-		{"admin", Identite{"dave@example.test", "admin", false}},
-		{"titulaire d un grant", Identite{"alice@example.test", "readonly", true}},
-		{"grant sans email", Identite{"", "", true}},
-		{"non autorise", Identite{"dave@example.test", "readonly", false}},
-		{"sans identite", Identite{"", "", false}},
+		{"admin", Identite{"dave@example.test", "admin", false}, 3},
+		{"titulaire d un grant", Identite{"alice@example.test", "readonly", true}, 3},
+		{"grant sans email", Identite{"", "", true}, 0},
+		{"non autorise", Identite{"dave@example.test", "readonly", false}, 0},
+		{"sans identite", Identite{"", "", false}, 0},
 	}
 	for _, c := range cas {
 		t.Run(c.nom, func(t *testing.T) {
-			if n := nbOutils(t, h.Traiter(context.Background(), c.id, req("tools/list", `{}`))); n != len(Definitions()) {
-				t.Errorf("%d outils, attendu %d", n, len(Definitions()))
+			if n := nbOutils(t, h.Traiter(context.Background(), c.id, req("tools/list", `{}`))); n != c.n {
+				t.Errorf("%d outils, attendu %d", n, c.n)
 			}
 		})
 	}
 }
 
 func TestInitialize_SansIdentite(t *testing.T) {
-	r := Nouveau().Traiter(context.Background(), Identite{}, req("initialize", `{}`))
+	r := nouveauTest().Traiter(context.Background(), Identite{}, req("initialize", `{}`))
 	b, _ := json.Marshal(r.Result)
 	if r.Error != nil || !strings.Contains(string(b), `"mcp-qualification"`) {
 		t.Errorf("initialize = %s / %+v", b, r.Error)
@@ -70,7 +75,7 @@ func TestToolsCall_RefuseUnNonAutorise(t *testing.T) {
 	}
 	for _, c := range cas {
 		t.Run(c.nom, func(t *testing.T) {
-			r := Nouveau().Traiter(context.Background(), c.id, req("tools/call", `{"name":"x","arguments":{}}`))
+			r := nouveauTest().Traiter(context.Background(), c.id, req("tools/call", `{"name":"x","arguments":{}}`))
 			if r.Error == nil || !strings.Contains(r.Error.Message, "acces_refuse") {
 				t.Fatalf("attendu acces_refuse, obtenu %+v", r.Error)
 			}
@@ -82,7 +87,7 @@ func TestToolsCall_RefuseUnNonAutorise(t *testing.T) {
 // que parce que l'outil n'existe pas.
 func TestToolsCall_AutoriseOutilInconnu(t *testing.T) {
 	for _, id := range []Identite{{"dave@example.test", "admin", false}, {"alice@example.test", "readonly", true}} {
-		r := Nouveau().Traiter(context.Background(), id, req("tools/call", `{"name":"x","arguments":{}}`))
+		r := nouveauTest().Traiter(context.Background(), id, req("tools/call", `{"name":"x","arguments":{}}`))
 		if r.Error == nil || !strings.Contains(r.Error.Message, "outil inconnu") {
 			t.Errorf("%+v : attendu outil inconnu, obtenu %+v", id, r.Error)
 		}
@@ -90,14 +95,14 @@ func TestToolsCall_AutoriseOutilInconnu(t *testing.T) {
 }
 
 func TestToolsCall_ParamsIllisibles(t *testing.T) {
-	r := Nouveau().Traiter(context.Background(), Identite{"dave@example.test", "admin", false}, req("tools/call", `"x"`))
+	r := nouveauTest().Traiter(context.Background(), Identite{"dave@example.test", "admin", false}, req("tools/call", `"x"`))
 	if r.Error == nil || !strings.Contains(r.Error.Message, "params illisibles") {
 		t.Errorf("obtenu %+v", r.Error)
 	}
 }
 
 func TestMethodeInconnue(t *testing.T) {
-	r := Nouveau().Traiter(context.Background(), Identite{}, req("foo", `{}`))
+	r := nouveauTest().Traiter(context.Background(), Identite{}, req("foo", `{}`))
 	if r.Error == nil || r.Error.Code != mcp.CodeMethodeInconnue {
 		t.Errorf("obtenu %+v", r.Error)
 	}

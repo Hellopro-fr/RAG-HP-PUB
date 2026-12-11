@@ -1,8 +1,8 @@
 # mcp-qualification-service
 
 Custom MCP server exposing the BO's qualification tools over Streamable HTTP.
-Skeleton only for now: no tools yet (the BO client and tools come with TODO 3
-of `docs/superpowers/specs/2026-12-11-mcp-qualification-design.md`).
+Three read-only tools backed by the BO endpoint (spec:
+`docs/superpowers/specs/2026-12-11-mcp-qualification-design.md`, § 5.1 BO contract, § 5.2 tools).
 
 ## Tech Stack
 
@@ -34,7 +34,10 @@ mcp-qualification-service/
 │   ├── config/config.go        # Environment-based configuration (Charger)
 │   ├── mcp/types.go            # MCP protocol types (JSON-RPC, tools)
 │   ├── acces/acces.go          # Authorization re-check (admin role OR gateway-reported grant)
-│   ├── tools/handler.go        # initialize, tools/list, tools/call (empty tool list)
+│   ├── qualif/client.go        # BO client: Appeler(ctx, action, body) → raw `response`
+│   ├── tools/handler.go        # initialize, tools/list, tools/call
+│   ├── tools/registry.go       # tool definitions (cible, leads_matches, scores)
+│   ├── tools/appels.go         # argument validation + BO call + result shape
 │   └── transport/http.go       # /mcp handler, identity extraction from headers
 ├── Dockerfile
 └── go.mod
@@ -42,9 +45,17 @@ mcp-qualification-service/
 
 ## MCP Tools
 
-| Tool | Backend name | Description |
-|------|------|-------------|
-| _(none yet — filled by TODO 3)_ | | |
+The gateway prefixes backend names with `qualif`; the service itself registers them without prefix.
+
+| Tool (as the LLM sees it) | Backend name | Arguments | Description |
+|------|------|------|-------------|
+| `qualif_cible` | `cible` | `id_societe` (required), `version` | Supplier qualification sheet + criteria |
+| `qualif_leads_matches` | `leads_matches` | `id_societe` (required), `verdicts` (DANS_CIBLE/ENTRE_DEUX/HORS_CIBLE/ECARTE/ERREUR), `version`, `archives`, `limite` (1–200, default 50), `decalage` (≥0) | Leads matched to a supplier, with verdicts |
+| `qualif_scores` | `scores` | `id_demande` (required) | Step of a quote request + candidate scores |
+
+Arguments are validated before any BO call (ids are strict integers > 0). A BO or validation
+failure returns an MCP tool result with `isError: true` and text `<erreur>: <message>`
+(e.g. `introuvable: …`). Calls are logged as `outil=… demandeur=… droit=…` only.
 
 ## MCP Endpoints
 

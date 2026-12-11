@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 
 	"mcp-qualification/internal/acces"
 	"mcp-qualification/internal/mcp"
+	"mcp-qualification/internal/qualif"
 )
 
 // Identite est ce que le gateway injecte en X-End-User-Email,
@@ -20,16 +22,12 @@ type Identite struct {
 	Granted bool
 }
 
-type Handler struct{}
-
-// Nouveau : le client BO s'ajoutera ici avec les outils.
-func Nouveau() *Handler {
-	return &Handler{}
+type Handler struct {
+	bo *qualif.Client
 }
 
-// Definitions : aucun outil pour l'instant.
-func Definitions() []mcp.Outil {
-	return []mcp.Outil{}
+func Nouveau(bo *qualif.Client) *Handler {
+	return &Handler{bo: bo}
 }
 
 func (h *Handler) Traiter(ctx context.Context, id Identite, req mcp.Requete) mcp.Reponse {
@@ -66,8 +64,11 @@ func (h *Handler) Traiter(ctx context.Context, id Identite, req mcp.Requete) mcp
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return mcp.Echec(req.ID, mcp.CodeParamsInvalides, "params illisibles: "+err.Error())
 		}
-		log.Printf("[qualification] appel outil=%s demandeur=%s droit=%s", p.Name, id.Email, acces.Source(id.Role))
-		return mcp.Echec(req.ID, mcp.CodeParamsInvalides, "outil inconnu: "+p.Name)
+		log.Printf("[qualification] appel outil=%q demandeur=%q droit=%s", p.Name, id.Email, acces.Source(id.Role))
+		if !slices.ContainsFunc(Definitions(), func(o mcp.Outil) bool { return o.Nom == p.Name }) {
+			return mcp.Echec(req.ID, mcp.CodeParamsInvalides, "outil inconnu: "+p.Name)
+		}
+		return mcp.OK(req.ID, h.appeler(ctx, p.Name, p.Arguments))
 	}
 	return mcp.Echec(req.ID, mcp.CodeMethodeInconnue, "methode inconnue: "+req.Methode)
 }
