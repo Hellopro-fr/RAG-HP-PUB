@@ -2548,6 +2548,35 @@ services:
       - services-net
     logging: *logging_defaults
 
+  # ── MCP Qualification Service ───────────────────────────────────────────
+  # Lecture seule des fiches de qualification, leads matches et scores
+  # (OpenclawCible, via le BO /admin/mcp/qualification). Acces : min_role
+  # admin + grants server_authorizations, decides par mcp-gateway-service.
+  mcp-qualification-service:
+    build:
+      context: .
+      dockerfile: ./apps-microservices/mcp-qualification-service/Dockerfile
+    container_name: mcp-qualification-service
+    profiles: [ "mcp" ]
+    restart: unless-stopped
+    # expose, PAS ports — meme raison que mcp-hellodata-service : les
+    # en-tetes X-End-User-* ne sont pas signes, la frontiere reseau EST la
+    # garantie. Ne jamais ajouter ports: ici.
+    expose:
+      - "8598"
+    environment:
+      - MCP_PORT=8598
+      - QUALIF_BASE_URL=${QUALIF_BASE_URL}
+      - QUALIF_TOKEN=${QUALIF_TOKEN}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8598/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - services-net
+    logging: *logging_defaults
+
   # ── MCP Classification Produit Service ──────────────────────────────────
   mcp-classification-produit-service:
     build:
