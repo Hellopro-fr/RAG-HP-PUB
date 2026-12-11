@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"mcp-qualification/internal/config"
+	"mcp-qualification/internal/qualif"
 	"mcp-qualification/internal/tools"
 	"mcp-qualification/internal/transport"
 )
@@ -17,7 +18,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", transport.MCP(tools.Nouveau()))
+	mux.Handle("/mcp", transport.MCP(tools.Nouveau(qualif.Nouveau(c.BaseURL, c.Token))))
 	// /health ne porte aucune donnee metier : c'est le seul endpoint qui
 	// repond sans identite, et il doit le rester.
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
