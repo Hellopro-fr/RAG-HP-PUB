@@ -10,9 +10,9 @@ import (
 )
 
 func TestAppeler_EnvoieBearerEtCorps(t *testing.T) {
-	var auth, action, methode, corps string
+	var auth, jeton, action, methode, corps string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth, action, methode = r.Header.Get("Authorization"), r.URL.Query().Get("action"), r.Method
+		auth, jeton, action, methode = r.Header.Get("Authorization"), r.Header.Get("X-Qualif-Token"), r.URL.Query().Get("action"), r.Method
 		b, _ := io.ReadAll(r.Body)
 		corps = string(b)
 		w.Write([]byte(`{"code":200,"response":{"ok":true}}`))
@@ -25,6 +25,10 @@ func TestAppeler_EnvoieBearerEtCorps(t *testing.T) {
 	}
 	if auth != "Bearer s3cret" || action != "cible" || methode != http.MethodPost {
 		t.Errorf("auth=%q action=%q methode=%q", auth, action, methode)
+	}
+	// Ecritel (PHP-FPM) retire Authorization : le jeton doit aussi partir dans X-Qualif-Token.
+	if jeton != "s3cret" {
+		t.Errorf("X-Qualif-Token = %q", jeton)
 	}
 	if corps != `{"id_societe":42}` {
 		t.Errorf("corps = %s", corps)

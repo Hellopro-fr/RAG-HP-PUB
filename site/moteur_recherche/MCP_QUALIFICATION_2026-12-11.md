@@ -12,27 +12,28 @@ dans la classe `OpenclawCible` (`fichiers_communs_bo_front/partenaires_externes/
 Ce endpoint expose ces **trois lectures** à un wrapper MCP interne (`mcp-qualification-service`).
 Il n'a aucun SQL propre. `qualifier`, `matcher` et `etatMatching` ne sont PAS exposés.
 
-L'accès est protégé par un Bearer (`MCP_QUALIF_TOKEN`), sans session BO. Sans la variable d'environnement,
-tout appel répond 401 (fermé par défaut).
+L'accès est protégé par un Bearer (jeton `_MCP_QUALIF_TOKEN_`, voir Configuration), sans session BO. Sans le fichier jeton,
+tout appel répond 500 `jeton_absent` (fermé par défaut).
 
 ## 2. Les 3 actions
 
 `POST /admin/mcp/qualification/index.php?action=<nom>`, en-tête `Authorization: Bearer <jeton>`, corps JSON ≤ 256 Ko.
+Ecritel (PHP-FPM) retire `Authorization` avant le PHP : envoyer aussi le jeton dans `X-Qualif-Token: <jeton>` (même schéma que `X-Hellodata-Token`). Les exemples ci-dessous passent par ce doublon.
 Réponse : toujours `{"code": <http>, "response": <payload>}`.
 
 ```bash
 # cible : fiche active (ou `version`) + critères
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_societe": 2715798}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=cible'
 
 # leads_matches : leads matchés (verdicts, version, archives, limite 1..1000, decalage >= 0 optionnels)
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_societe": 2715798, "verdicts": ["DANS_CIBLE","ENTRE_DEUX"], "limite": 50}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=leads_matches'
 
 # scores : étape d'une demande et scores de ses candidats
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_demande": 3802346}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=scores'
 ```
@@ -43,7 +44,8 @@ Erreurs (`response = {"erreur", "message"}`, jamais de message MySQL brut, le d�
 
 | http | erreur | quand |
 |---|---|---|
-| 401 | `non_autorise` | Bearer absent ou faux, ou `MCP_QUALIF_TOKEN` non défini |
+| 401 | `non_autorise` | Bearer et `X-Qualif-Token` absents ou faux |
+| 500 | `jeton_absent` | `no_read_access/mcp_qualification/jeton_bo.php` absent, ou `_MCP_QUALIF_TOKEN_` vide |
 | 404 | `action_inconnue` | action hors des 3 lectures |
 | 413 | `charge_trop_grande` | corps > 256 Ko |
 | 400 | `json_invalide` | corps non objet JSON |
@@ -53,7 +55,7 @@ Erreurs (`response = {"erreur", "message"}`, jamais de message MySQL brut, le d�
 
 ## 3. Configuration
 
-- `MCP_QUALIF_TOKEN` : variable d'environnement Ecritel, lue par `getenv`. Même valeur que `QUALIF_TOKEN` côté VM. Ne jamais la committer.
+- `no_read_access/mcp_qualification/jeton_bo.php` (dépôt manuel, comme hellodata) : `define('_MCP_QUALIF_TOKEN_', '<jeton>');`. Même valeur que `QUALIF_TOKEN` côté VM. Ne jamais le committer. En dev : `jeton_dev.php` à côté de `index.php`, jamais uploadé.
 - `QUALIF_BASE_URL` (côté VM) : `https://<hote-bo>/admin/mcp/qualification`, sans `/index.php` ; le service ajoute `/index.php?action=<outil>`.
 - Connexion BDD : `no_read_access/connexion_bdd_hellopro_data.php` (`$GLOBALS['LINK_MYSQLI_HELLOPRO_DATA']`), comme hellodata. Aucune inclusion de la vérification de session du BO.
 
@@ -78,7 +80,7 @@ Prérequis : `fichiers_communs_bo_front/partenaires_externes/openclaw/OpenclawCi
 
 ## 6. Rollback
 
-Supprimer le dossier `admin/mcp/qualification/` du BO (ou retirer `MCP_QUALIF_TOKEN` : tout répond alors 401).
+Supprimer le dossier `admin/mcp/qualification/` du BO (ou supprimer `jeton_bo.php` : tout répond alors 500 `jeton_absent`).
 Côté VM : arrêter `mcp-qualification-service` et supprimer la ligne serveur de la passerelle.
 
 ## 7. Tests locaux
@@ -87,3 +89,24 @@ Côté VM : arrêter `mcp-qualification-service` et supprimer la ligne serveur d
 cd site/admin/mcp/qualification
 for f in test/*.test.php; do php "$f" || exit 1; done   # scripts PHP nus, sans composer
 ```
+
+## Correctifs de mise en production (2026-12-11)
+
+Constatés sur le BO prod, uploadés par FTP (MEP `mep-1797000821` et `mep-1797001325`) :
+
+1. **Ecritel (PHP-FPM) ne transmet pas `Authorization` au PHP** (diagnostic : aucune clé `*AUTH*` dans `$_SERVER`, jeton chargé correct). `index.php` lit aussi `X-Qualif-Token` quand aucun Bearer n'arrive ; le wrapper envoie les deux en-têtes.
+```diff
++// Ecritel (PHP-FPM) retire Authorization avant le PHP : le wrapper double le jeton dans X-Qualif-Token.
++if ($entete === null && !empty($_SERVER['HTTP_X_QUALIF_TOKEN']) && is_string($_SERVER['HTTP_X_QUALIF_TOKEN'])) {
++    $entete = 'Bearer ' . $_SERVER['HTTP_X_QUALIF_TOKEN'];
++}
+```
+2. **`bdd.php` incluait le fichier de connexion dans une fonction** : les `$LINK_*` restaient locaux, réponse 500 `erreur_bdd`. Il inclut désormais `include/connexion.php` au niveau fichier et passe `LINK_MYSQLI_ANNUAIRE_BO` à `OpenclawCible`.
+```diff
++require_once($_SERVER['DOCUMENT_ROOT'] . 'include/connexion.php');
+ function bdd_lien() {
+-    require_once($_SERVER['DOCUMENT_ROOT'] . 'no_read_access/connexion_bdd_hellopro_data.php');
+-    $lien = $GLOBALS['LINK_MYSQLI_HELLOPRO_DATA'];
++    return $GLOBALS['LINK_MYSQLI_ANNUAIRE_BO'];   // apres isset + mysqli_set_charset utf8mb4
+```
+Validé sur prod : `cible` et `leads_matches` répondent 200 avec données (id_societe 2820137).
