@@ -2,6 +2,9 @@
 du fix de parité avec le PHP creer_image() (commit 582fdc6c).
 """
 
+import io
+import logging
+
 from PIL import Image
 
 from core.image_processor import ImageProcessor
@@ -237,3 +240,131 @@ def test_jpeg_stays_rgb_no_regression(opaque_jpeg_bytes, tmp_path):
             f"JPEG rouge attendu, obtenu ({r},{g},{b}) — "
             f"le code aurait-il flatten le JPEG sur fond blanc par erreur ?"
         )
+
+
+# --- A691 : orientation EXIF (photo de smartphone pivotée) et MPO rangé en JPEG (A852) ---
+# Images fabriquées en mémoire : aucune photo réelle dans le dépôt (il est public).
+
+
+def _mpo_smartphone(orientation):
+    """MPO 4032x3024 fabriqué en mémoire, comme une photo de smartphone (deux images),
+    avec la balise EXIF d'orientation donnée."""
+    premiere = Image.new("RGB", (4032, 3024), (0, 0, 255))
+    seconde = Image.new("RGB", (640, 480), (0, 0, 255))
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    tampon = io.BytesIO()
+    premiere.save(tampon, "MPO", save_all=True, append_images=[seconde], exif=exif.tobytes())
+    return tampon.getvalue()
+
+
+def _synthetique(fmt, orientation=None, exif_brut=None):
+    """Image 40x20 bleue, repère rouge en haut à gauche de l'image BRUTE (avant redressement)."""
+    image = Image.new("RGB", (40, 20), (0, 0, 255))
+    image.paste((255, 0, 0), (0, 0, 10, 10))
+    options = {}
+    if orientation is not None:
+        exif = Image.Exif()
+        exif[0x0112] = orientation
+        options["exif"] = exif.tobytes()
+    if exif_brut is not None:
+        options["exif"] = exif_brut
+    if fmt == "JPEG":
+        options["dpi"] = (72, 72)  # résolution dans l'en-tête JFIF
+        options["quality"] = 95
+    tampon = io.BytesIO()
+    image.save(tampon, fmt, **options)
+    return tampon.getvalue()
+
+
+def _traiter(contenu, dossier, extension):
+    dossier.mkdir(parents=True, exist_ok=True)
+    processor = ImageProcessor()
+    return processor.process_image(
+        content=contenu,
+        domain="test.com",
+        product_id=_PID,
+        product_name=_SLUG,
+        base_storage_dir=str(dossier),
+        filename=_build_filename(_SLUG, _PID, _STUB_URL, extension),
+    )
+
+
+def _taille(chemin):
+    with Image.open(chemin) as image:
+        return image.size
+
+
+def _format(chemin):
+    with Image.open(chemin) as image:
+        return image.format
+
+
+def _coin_rouge(chemin):
+    """Coin de l'image produite où se trouve le repère rouge."""
+    with Image.open(chemin) as image:
+        image = image.convert("RGB")
+        largeur, hauteur = image.size
+        coins = {
+            "haut-gauche": (2, 2),
+            "haut-droite": (largeur - 3, 2),
+            "bas-gauche": (2, hauteur - 3),
+            "bas-droite": (largeur - 3, hauteur - 3),
+        }
+        return max(coins, key=lambda nom: image.getpixel(coins[nom])[0] - image.getpixel(coins[nom])[2])
+
+
+def test_a691_mpo_orientation_6_sort_en_portrait(tmp_path):
+    """A691, Réussi si 1 : MPO 4032x3024 à orientation 6 (smartphone tenu debout)
+    => image principale 600x800 et vignette 82x110, en portrait."""
+    resultat = _traiter(_mpo_smartphone(6), tmp_path, ".jpg")
+
+    assert _taille(resultat["main_path"]) == (600, 800)
+    assert _taille(resultat["thumb_path"]) == (82, 110)
+
+
+def test_a691_mpo_orientation_1_garde_ses_dimensions(tmp_path):
+    """A691, Réussi si 2 : MPO 4032x3024 à orientation 1
+    => 800x600 et 110x83, comme avant le correctif."""
+    resultat = _traiter(_mpo_smartphone(1), tmp_path, ".jpg")
+
+    assert _taille(resultat["main_path"]) == (800, 600)
+    assert _taille(resultat["thumb_path"]) == (110, 83)
+
+
+def test_a691_exif_illisible_image_produite_sans_redressement(tmp_path, caplog):
+    """A691, Réussi si 3 : JPEG 40x20 à en-tête EXIF illisible (résolution dans l'en-tête JFIF)
+    => pas d'exception, image produite en 40x20 (non redressée), avertissement au journal."""
+    illisible = b"Exif" + bytes(2) + bytes.fromhex("deadbeef") * 4
+    caplog.set_level(logging.WARNING)
+
+    resultat = _traiter(_synthetique("JPEG", exif_brut=illisible), tmp_path, ".jpg")
+
+    assert _taille(resultat["main_path"]) == (40, 20)
+    assert "Unreadable EXIF orientation" in caplog.text
+
+
+def test_a691_webp_en_png_et_jpeg_en_jpg_apres_redressement(tmp_path):
+    """A691, Réussi si 4 : orientation 6 => le JPEG sort en .jpg (JPEG) et le WebP en .png (PNG),
+    tous deux redressés en 20x40, repère rouge en haut à droite."""
+    jpeg = _traiter(_synthetique("JPEG", orientation=6), tmp_path / "jpeg", ".jpg")
+    assert jpeg["main_path"].endswith(".jpg"), jpeg["main_path"]
+    assert _format(jpeg["main_path"]) == "JPEG"
+    assert _taille(jpeg["main_path"]) == (20, 40)
+    assert _coin_rouge(jpeg["main_path"]) == "haut-droite"
+
+    webp = _traiter(_synthetique("WEBP", orientation=6), tmp_path / "webp", ".png")
+    assert webp["main_path"].endswith(".png"), webp["main_path"]
+    assert _format(webp["main_path"]) == "PNG"
+    assert _taille(webp["main_path"]) == (20, 40)
+    assert _coin_rouge(webp["main_path"]) == "haut-droite"
+
+
+def test_a691_mpo_range_en_jpeg(tmp_path):
+    """A691 et A852, Réussi si 5 : les deux MPO fabriqués (orientations 6 et 1) sortent en .jpg,
+    image principale et vignette, au lieu d'un PNG aplati."""
+    for orientation in (6, 1):
+        resultat = _traiter(_mpo_smartphone(orientation), tmp_path / f"orientation_{orientation}", ".jpg")
+        for cle in ("main_path", "thumb_path"):
+            assert resultat[cle].endswith(".jpg"), resultat[cle]
+            assert _format(resultat[cle]) == "JPEG"

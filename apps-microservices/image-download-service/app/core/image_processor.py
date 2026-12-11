@@ -1,6 +1,6 @@
 import os
 import io
-from PIL import Image
+from PIL import Image, ImageOps
 import pyvips
 import logging
 
@@ -45,7 +45,7 @@ def _detect_extension(content: bytes, image_stream: io.BytesIO) -> tuple[str, st
 
     if original_format == 'GIF':
         return '.gif', 'GIF'
-    elif original_format in ('JPEG', 'JPG'):
+    elif original_format in ('JPEG', 'JPG', 'MPO'):
         return '.jpg', 'JPEG'
     elif original_format == 'WEBP':
         # PHP converts WebP to PNG (case 18)
@@ -262,6 +262,14 @@ class ImageProcessor:
 
             original_format = image.format.upper() if image.format else "JPEG"
 
+            # Honour the EXIF orientation tag (e.g. smartphone photo taken upright) once, before
+            # both thumbnail() calls, as the pyvips path already does (thumbnail_buffer auto-rotates).
+            # An unreadable tag must not lose the image (downloader.py does not retry): log, go on unrotated.
+            try:
+                ImageOps.exif_transpose(image, in_place=True)
+            except Exception as exif_error:
+                logger.warning(f"Unreadable EXIF orientation, image left unrotated [{_log_context}]: {exif_error}")
+
             # Determine output format and extension based on PHP logic
             # Case 1 (GIF)  -> .gif
             # Case 2 (JPEG) -> .jpg
@@ -271,7 +279,7 @@ class ImageProcessor:
             if original_format == 'GIF':
                 output_format = 'GIF'
                 extension = '.gif'
-            elif original_format in ('JPEG', 'JPG'):
+            elif original_format in ('JPEG', 'JPG', 'MPO'):
                 output_format = 'JPEG'
                 extension = '.jpg'
                 # JPEGs don't support alpha
@@ -378,7 +386,7 @@ class ImageProcessor:
                 output_format_suffix = '.gif'
                 extension = '.gif'
                 output_format = 'GIF'
-            elif original_format in ('JPEG', 'JPG'):
+            elif original_format in ('JPEG', 'JPG', 'MPO'):
                 output_format_suffix = '.jpg'
                 extension = '.jpg'
                 output_format = 'JPEG'
@@ -648,7 +656,7 @@ def process_logo(content: bytes, domain: str, filename: str) -> dict:
 
     if original_format == "GIF":
         out_format, extension = "gif", ".gif"
-    elif original_format in ("JPEG", "JPG"):
+    elif original_format in ("JPEG", "JPG", "MPO"):
         out_format, extension = "jpg", ".jpg"
     elif original_format == "WEBP":
         out_format, extension = "webp", ".webp"
