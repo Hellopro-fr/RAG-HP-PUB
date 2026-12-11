@@ -14,6 +14,12 @@ import (
 // internal/gateway/scoped_gateway.go. Both MUST stay in sync.
 const hellodataToolPrefix = "hellodata"
 
+// identityRecheck mirrors the helper of the same name in internal/gateway:
+// true for the backends that list tools by caller identity. Keep in sync.
+func identityRecheck(prefix string) bool {
+	return prefix == hellodataToolPrefix || prefix == "qualif"
+}
+
 // hellodataToolLister fetches a backend's tools/list with the given headers.
 // A field on Handler (see hellodataLister) so tests can stub the network.
 type hellodataToolLister func(ctx context.Context, messageURL string, headers map[string]string) ([]mcp.Tool, error)
@@ -52,7 +58,7 @@ func (h *Handler) hellodataToolsToPersist(ctx context.Context, id string, backen
 			stored = append(stored, mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
 		}
 	}
-	if prefix != hellodataToolPrefix {
+	if !identityRecheck(prefix) {
 		return nil, false
 	}
 
