@@ -54,6 +54,7 @@ Erreurs (`response = {"erreur", "message"}`, jamais de message MySQL brut, le d�
 ## 3. Configuration
 
 - `MCP_QUALIF_TOKEN` : variable d'environnement Ecritel, lue par `getenv`. Même valeur que `QUALIF_TOKEN` côté VM. Ne jamais la committer.
+- `QUALIF_BASE_URL` (côté VM) : `https://<hote-bo>/admin/mcp/qualification`, sans `/index.php` ; le service ajoute `/index.php?action=<outil>`.
 - Connexion BDD : `no_read_access/connexion_bdd_hellopro_data.php` (`$GLOBALS['LINK_MYSQLI_HELLOPRO_DATA']`), comme hellodata. Aucune inclusion de la vérification de session du BO.
 
 ## 4. Fichiers à uploader (FTP, vers `admin/mcp/qualification/`)

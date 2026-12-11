@@ -69,7 +69,7 @@ failure returns an MCP tool result with `isError: true` and text `<erreur>: <mes
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MCP_PORT` | 8598 | HTTP server port |
-| `QUALIF_BASE_URL` | — | Base URL of the BO qualification endpoint, required |
+| `QUALIF_BASE_URL` | — | Base URL of the BO qualification endpoint, required. Form: `https://<hote-bo>/admin/mcp/qualification` (no `/index.php`; the client adds `/index.php?action=<outil>`) |
 | `QUALIF_TOKEN` | — | Bearer token presented to the BO, required |
 
 ## Accès
