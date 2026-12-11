@@ -89,3 +89,24 @@ Côté VM : arrêter `mcp-qualification-service` et supprimer la ligne serveur d
 cd site/admin/mcp/qualification
 for f in test/*.test.php; do php "$f" || exit 1; done   # scripts PHP nus, sans composer
 ```
+
+## Correctifs de mise en production (2026-12-11)
+
+Constatés sur le BO prod, uploadés par FTP (MEP `mep-1797000821` et `mep-1797001325`) :
+
+1. **Ecritel (PHP-FPM) ne transmet pas `Authorization` au PHP** (diagnostic : aucune clé `*AUTH*` dans `$_SERVER`, jeton chargé correct). `index.php` lit aussi `X-Qualif-Token` quand aucun Bearer n'arrive ; le wrapper envoie les deux en-têtes.
+```diff
++// Ecritel (PHP-FPM) retire Authorization avant le PHP : le wrapper double le jeton dans X-Qualif-Token.
++if ($entete === null && !empty($_SERVER['HTTP_X_QUALIF_TOKEN']) && is_string($_SERVER['HTTP_X_QUALIF_TOKEN'])) {
++    $entete = 'Bearer ' . $_SERVER['HTTP_X_QUALIF_TOKEN'];
++}
+```
+2. **`bdd.php` incluait le fichier de connexion dans une fonction** : les `$LINK_*` restaient locaux, réponse 500 `erreur_bdd`. Il inclut désormais `include/connexion.php` au niveau fichier et passe `LINK_MYSQLI_ANNUAIRE_BO` à `OpenclawCible`.
+```diff
++require_once($_SERVER['DOCUMENT_ROOT'] . 'include/connexion.php');
+ function bdd_lien() {
+-    require_once($_SERVER['DOCUMENT_ROOT'] . 'no_read_access/connexion_bdd_hellopro_data.php');
+-    $lien = $GLOBALS['LINK_MYSQLI_HELLOPRO_DATA'];
++    return $GLOBALS['LINK_MYSQLI_ANNUAIRE_BO'];   // apres isset + mysqli_set_charset utf8mb4
+```
+Validé sur prod : `cible` et `leads_matches` répondent 200 avec données (id_societe 2820137).
