@@ -51,6 +51,8 @@ func (c *Client) Appeler(ctx context.Context, action string, corps any) (json.Ra
 		return nil, fmt.Errorf("%s: construction: %w", action, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	// Ecritel (PHP-FPM) retire Authorization avant le PHP : jeton en doublon (comme X-Hellodata-Token).
+	req.Header.Set("X-Qualif-Token", c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 

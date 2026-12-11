@@ -18,21 +18,22 @@ tout appel répond 500 `jeton_absent` (fermé par défaut).
 ## 2. Les 3 actions
 
 `POST /admin/mcp/qualification/index.php?action=<nom>`, en-tête `Authorization: Bearer <jeton>`, corps JSON ≤ 256 Ko.
+Ecritel (PHP-FPM) retire `Authorization` avant le PHP : envoyer aussi le jeton dans `X-Qualif-Token: <jeton>` (même schéma que `X-Hellodata-Token`). Les exemples ci-dessous passent par ce doublon.
 Réponse : toujours `{"code": <http>, "response": <payload>}`.
 
 ```bash
 # cible : fiche active (ou `version`) + critères
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_societe": 2715798}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=cible'
 
 # leads_matches : leads matchés (verdicts, version, archives, limite 1..1000, decalage >= 0 optionnels)
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_societe": 2715798, "verdicts": ["DANS_CIBLE","ENTRE_DEUX"], "limite": 50}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=leads_matches'
 
 # scores : étape d'une demande et scores de ses candidats
-curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
+curl -s -X POST -H "Authorization: Bearer $MCP_QUALIF_TOKEN" -H "X-Qualif-Token: $MCP_QUALIF_TOKEN" -H 'Content-Type: application/json' \
   -d '{"id_demande": 3802346}' \
   'https://<hote-bo>/admin/mcp/qualification/index.php?action=scores'
 ```
@@ -43,7 +44,7 @@ Erreurs (`response = {"erreur", "message"}`, jamais de message MySQL brut, le d�
 
 | http | erreur | quand |
 |---|---|---|
-| 401 | `non_autorise` | Bearer absent ou faux |
+| 401 | `non_autorise` | Bearer et `X-Qualif-Token` absents ou faux |
 | 500 | `jeton_absent` | `no_read_access/mcp_qualification/jeton_bo.php` absent, ou `_MCP_QUALIF_TOKEN_` vide |
 | 404 | `action_inconnue` | action hors des 3 lectures |
 | 413 | `charge_trop_grande` | corps > 256 Ko |
