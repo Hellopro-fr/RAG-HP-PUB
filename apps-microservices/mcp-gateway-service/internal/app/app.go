@@ -457,6 +457,7 @@ func registerRESTAndOAuthServer(
 	})
 	authSrv.SetServerAccess(neo4jAccess)
 	authSrv.SetGrantChecker(serverAuthRepo)
+	authSrv.SetAccessLevels(repository.NewServerAccessLevelRepo(dbs.database))
 	authSrv.Register(mux)
 	authSrv.RegisterAPI(mux)
 	log.Println("[main] OAuth2 Authorization Server mounted at /authorize, /token, /register, /.well-known/")

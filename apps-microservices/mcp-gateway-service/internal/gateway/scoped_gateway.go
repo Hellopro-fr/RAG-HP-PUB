@@ -358,14 +358,15 @@ func (sg *ScopedGateway) nonZohoAllowedIDs(allowedIDs map[string]bool, zohoBacke
 	return out
 }
 
-// gatedOutIDs returns the subset of sg.allowedIDs whose backend carries a
-// min_role the caller behind ctx does not meet. Modelled on
+// gatedOutIDs returns the subset of sg.allowedIDs whose backend the caller
+// behind ctx may not reach (min_role not met, or a deny level row). Modelled on
 // nonZohoAllowedIDs: the scope is narrowed per request rather than at cache
 // build time, because the answer depends on who is asking.
 func (sg *ScopedGateway) gatedOutIDs(ctx context.Context) map[string]bool {
 	out := make(map[string]bool)
 	for _, s := range sg.registry.All() {
-		if !sg.allowedIDs[s.ID] || s.MinRole == "" {
+		// A public server is checked too: a deny level row hides it.
+		if !sg.allowedIDs[s.ID] {
 			continue
 		}
 		if !sg.minRoleAllows(ctx, s) {
@@ -375,11 +376,18 @@ func (sg *ScopedGateway) gatedOutIDs(ctx context.Context) map[string]bool {
 	return out
 }
 
-// minRoleAllows applies b's min_role gate to the caller behind ctx: the
-// caller's role reaches min_role, OR the caller holds a server_authorizations
-// grant on b. The grant arm needs an end-user email (isServerAuthorized), so
-// scope tokens and client_credentials stay gated exactly as before.
+// minRoleAllows applies b's min_role gate to the caller behind ctx: a
+// server_access_levels row decides first (spec 4.3); otherwise the caller's
+// role reaches min_role, OR the caller holds a server_authorizations grant on
+// b. The row and grant arms need an end-user email, so scope tokens and
+// client_credentials stay gated exactly as before.
 func (sg *ScopedGateway) minRoleAllows(ctx context.Context, b *BackendServer) bool {
+	email, _ := scopetoken.EndUserEmailFromContext(ctx)
+	// ponytail: one level lookup per in-scope backend per list call; batch by
+	// email if tools/list latency shows it.
+	if allowed, decided := levelDecides(sg.accessLevels, b.ID, email); decided {
+		return allowed
+	}
 	return GateAllows(b.MinRole, ctx, sg.gatewayUsers) || sg.isServerAuthorized(ctx, b.ID)
 }
 

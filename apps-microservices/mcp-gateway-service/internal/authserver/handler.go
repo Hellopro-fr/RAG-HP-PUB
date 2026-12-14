@@ -57,6 +57,9 @@ type AuthServer struct {
 	// grants (optional) lets a server_authorizations row satisfy a
 	// server's min_role on the consent screens. See SetGrantChecker.
 	grants gateway.GrantChecker
+	// levels (optional) applies per-user server_access_levels rows before
+	// role, grant and min_role on the consent screens. See SetAccessLevels.
+	levels gateway.AccessLevelLookup
 	// docsURL is the absolute URL surfaced in the "Non configurés"
 	// section so viewers know where to learn how to wire their Zoho
 	// import. Computed from GATEWAY_PUBLIC_URL + "/docs/zohocrm" at

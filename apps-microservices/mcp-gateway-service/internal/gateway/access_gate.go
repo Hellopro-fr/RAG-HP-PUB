@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"log"
 
 	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/db"
@@ -81,10 +82,34 @@ type GrantChecker interface {
 	IsAuthorized(serverID, email string) bool
 }
 
-// GateOrGrantAllowsEmail is GateAllowsEmail widened by a grant on serverID.
+// levelDecides applies email's server_access_levels row on serverID, which
+// wins over role, grant and min_role (spec 4.3). decided=false (no lookup
+// wired, no email, no row) leaves the decision to the caller's usual rule.
+// A lookup error or an unknown level denies.
+func levelDecides(levels AccessLevelLookup, serverID, email string) (allowed, decided bool) {
+	if levels == nil || email == "" {
+		return false, false
+	}
+	level, found, err := levels.Level(serverID, email)
+	if err != nil {
+		log.Printf("[gate] access level lookup failed for server %s: %v — deny", serverID, err)
+		return false, true
+	}
+	if !found {
+		return false, false
+	}
+	return level != db.AccessLevelDeny && db.ValidAccessLevel(level), true
+}
+
+// GateOrGrantAllowsEmail is GateAllowsEmail widened by a grant on serverID,
+// after a server_access_levels row, which wins both ways (see levelDecides).
 // A nil grants, an empty email or an empty serverID never match a grant, so
-// email-less paths (scope tokens, client_credentials) stay gated.
-func GateOrGrantAllowsEmail(minRole, serverID, email string, users gatewayUserFinder, grants GrantChecker) bool {
+// email-less paths (scope tokens, client_credentials) stay gated. A nil
+// levels keeps the role-or-grant rule.
+func GateOrGrantAllowsEmail(minRole, serverID, email string, users gatewayUserFinder, grants GrantChecker, levels AccessLevelLookup) bool {
+	if allowed, decided := levelDecides(levels, serverID, email); decided {
+		return allowed
+	}
 	if GateAllowsEmail(minRole, email, users) {
 		return true
 	}
@@ -95,12 +120,12 @@ func GateOrGrantAllowsEmail(minRole, serverID, email string, users gatewayUserFi
 // Pure: no receiver, no I/O beyond the injected finder, so the consent-screen
 // call sites stay unit-testable without any AuthServer plumbing — the same
 // discipline as applyZohoUserState.
-// A grant on a server lets it through whatever its min_role (see
-// GateOrGrantAllowsEmail); grants may be nil.
-func FilterServersByGate(servers []db.MCPServer, email string, users gatewayUserFinder, grants GrantChecker) []db.MCPServer {
+// A level row or a grant on a server decides whatever its min_role (see
+// GateOrGrantAllowsEmail); grants and levels may be nil.
+func FilterServersByGate(servers []db.MCPServer, email string, users gatewayUserFinder, grants GrantChecker, levels AccessLevelLookup) []db.MCPServer {
 	out := make([]db.MCPServer, 0, len(servers))
 	for _, s := range servers {
-		if GateOrGrantAllowsEmail(s.MinRole, s.ID, email, users, grants) {
+		if GateOrGrantAllowsEmail(s.MinRole, s.ID, email, users, grants, levels) {
 			out = append(out, s)
 		}
 	}
