@@ -1,0 +1,307 @@
+# F3 — Global user groups and the Leexi protected group
+
+Status: draft (spec) · Board: RAG-HP-PUB / F3 · Level: D3
+Branch: `feat/leexi-protected-group`, created from `feat/leexi-access-level` (F2, PR #958, not merged yet).
+
+## 1. Problem
+
+On the Leexi MCP server, several people have F2 level `all`. They must not read the calls of the managers (the "Boss" group), except the calls they took part in. The organisation has three groups:
+
+- **Boss**: sees every call.
+- **Admin**: sees every call, except a call where a Boss speaks and the Admin does not.
+- **User**: sees only the calls where they speak (F2 default `self`).
+
+A group is an organisation membership, not a privilege. A Boss can be a read-only gateway user.
+
+## 2. Decisions (from the product owner)
+
+1. Groups are a new **global** gateway feature. Nothing in the group model is Leexi-specific.
+2. F2 levels (`deny/self/team/all`) do not change.
+3. A Leexi server has one optional **protected group**.
+4. A group grants nothing. Visibility is still the F2 level; the protected group only hides calls.
+5. Any gateway admin manages groups and members. An admin cannot add or remove **themself** (403), the same as the F2 self-edit rule.
+6. No super-admin, no env-var bypass, no two-person rule, no audit table. Each membership change writes one log line.
+7. Default without a row: F2 rules unchanged (Leexi account → `self`).
+8. Accepted risk: an admin can remove a Boss from the group, read, and add them back. The log line records it.
+
+## 3. The rule
+
+For a request to a Leexi server that has a protected group G:
+
+- Requester **in G** → no extra filter. Their F2 level applies.
+- Requester **not in G** → a call is *protected* when a member of G speaks in it. A protected call is visible only when the requester also speaks in it. This filter is AND-ed with the F2 allow-list.
+
+"Speaks in" = the call's `speakers[].uuid`. When a call has no speaker UUIDs, `owner_uuid` (or `owner.uuid` / `user.uuid`) is used, the same as F2 (`checkCallParticipantAllowed`).
+
+The requester is:
+
+- the end-user email (OAuth2 authorization_code / refresh_token), or
+- the **creator** (`created_by`) of the scope token or OAuth2 client (X-MCP-Scope-Token, client_credentials).
+
+## 4. Header contract (gateway → mcp-leexi-service)
+
+| Header | Value | Meaning |
+|---|---|---|
+| `X-Leexi-Protected-Participants` | comma-separated Leexi user UUIDs | Absent or empty: no protection. |
+| `X-Leexi-Requester-UUID` | one Leexi user UUID | Absent or empty: the requester speaks in no call, so every protected call is hidden. |
+
+The F2 header `X-Leexi-Allowed-Participants` keeps its meaning. On any lookup error for the group or its members, the gateway sends the F2 deny sentinel `00000000-0000-0000-0000-000000000000` in `X-Leexi-Allowed-Participants` (fail closed).
+
+The gateway must never forward a client-supplied `X-Leexi-*` header.
+
+**Deploy order:** mcp-leexi-service first, then the gateway. The old service ignores the new headers. The old gateway never sends them. So each step alone behaves like F2.
+
+## 5. Data model (gateway, MySQL, GORM AutoMigrate)
+
+```
+user_groups              id char(36) PK, name varchar(100) UNIQUE NOT NULL,
+                         created_by varchar(255), created_at, updated_at
+user_group_members       group_id char(36) PK, email varchar(255) PK,
+                         created_by varchar(255), created_at
+server_protected_groups  server_id char(36) PK, group_id char(36) NOT NULL,
+                         created_by varchar(255), created_at, updated_at
+```
+
+Emails are stored lower-cased and must be printable ASCII 0x21–0x7E (MySQL `utf8mb4_0900_ai_ci` ignores control characters; F2 lesson).
+
+## 6. Admin API (all admin-only, JSON)
+
+| Method + path | Body / query | Success | Errors |
+|---|---|---|---|
+| GET `/api/v1/user-groups` | — | 200 `[{id,name,members:[email],created_by,created_at}]` | |
+| POST `/api/v1/user-groups` | `{name}` | 201 group | 400 empty name, 409 name taken |
+| PATCH `/api/v1/user-groups/{id}` | `{name}` | 200 group | 400, 404, 409 |
+| DELETE `/api/v1/user-groups/{id}` | — | 204 | 404, 409 when a server uses it as protected group |
+| PUT `/api/v1/user-groups/{id}/members` | `{email}` | 204 | 400 non-ASCII/empty, 403 own email, 404 group |
+| DELETE `/api/v1/user-groups/{id}/members/{email}` | — | 204 | 403 own email, 404 |
+| GET `/api/v1/server-protected-groups?server_id=` | — | 200 `{server_id, group_id}` or `{server_id, group_id:null}` | 400 no server_id |
+| PUT `/api/v1/server-protected-groups` | `{server_id, group_id}` (`null` = remove) | 204 | 400, 404 server or group |
+
+Error body: `{"error": "<message>"}`, like the rest of the gateway. Handlers return 503 when the repo is not wired, like F2.
+
+Each membership or protected-group change logs one line: `[groups] <actor> added|removed <email> in group <id>` / `[groups] <actor> set protected group of server <id> to <group|none>`.
+
+## 7. Search in mcp-leexi-service
+
+Leexi's `GET /calls` has no "exclude participant" filter (`internal/leexi/client.go`, `SearchCalls` sends only `participating_user_uuid[]`). So, only when `X-Leexi-Protected-Participants` is non-empty:
+
+1. Fetch the requested page.
+2. For each item in `data`: decide with its `speakers`/owner. If the item has neither, fetch the call with `GetCall` and decide on it. If that fails, drop the item (fail closed).
+3. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
+4. Return `{"data": [...kept], "page": <requested page>, "items": <requested items>}`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through counts.
+5. A response without a top-level `data` array → tool error (fail closed).
+
+Without the header, search returns Leexi's raw JSON unchanged (F2 behaviour).
+
+Note: the field names of the Leexi list response were not checked against production. This design does not depend on them, except the `data` array that `GetCall` handling already expects.
+
+## 8. Out of scope
+
+Per-user exclusions, exemption lists, per-call ACL, groups used by other features, two-person approval, audit table, external speakers (the boss as a non-Leexi participant is not detected).
+
+## 9. TODOs
+
+All Go TODOs run `go test ./...`, `go vet ./...` and `gofmt -l .` in their service. The frontend TODO runs vitest on its spec files, `vue-tsc` and eslint on the changed files.
+
+### TODO 1 — Gateway: group tables and repository
+Owner: claude          Status: todo
+Depends on: none
+Can run in parallel with: TODO 4, TODO 6
+Difficulty: D2 — new tables, repo pattern exists (F2 `ServerAccessLevelRepo`)
+Touches: personal-data, migration
+Estimate: M — uncertainty: low
+
+Context: F3 adds global user groups and a per-server protected group (spec §5). The data layer comes first so the API and the header TODOs can build on it.
+Goal: models + AutoMigrate + one repository for groups, members and server protected groups.
+Scope: in — the 3 tables of §5, repository methods below, unit tests / out — HTTP handlers, header logic.
+
+Where: `apps-microservices/mcp-gateway-service/internal/db/models.go`, `internal/db/mysql.go` (AutoMigrate list), new `internal/repository/user_group_repo.go` + `_test.go`.
+Contract (package `repository`, type `UserGroupRepo`, constructor `NewUserGroupRepo(*gorm.DB)`):
+- `List() ([]db.UserGroup, error)` — each with `Members []string` (lower-cased emails, sorted).
+- `Create(name, createdBy string) (*db.UserGroup, error)` — `ErrGroupNameTaken` on duplicate.
+- `Rename(id, name string) (*db.UserGroup, error)` — `gorm.ErrRecordNotFound`, `ErrGroupNameTaken`.
+- `Delete(id string) error` — `ErrGroupInUse` when `server_protected_groups` references it.
+- `AddMember(groupID, email, createdBy string) error` (idempotent), `RemoveMember(groupID, email string) error`.
+- `IsMember(groupID, email string) (bool, error)`, `Members(groupID string) ([]string, error)`.
+- `ProtectedGroup(serverID string) (groupID string, found bool, err error)`, `SetProtectedGroup(serverID, groupID, by string) error`, `ClearProtectedGroup(serverID string) error`.
+Emails are lower-cased by the repo.
+Approach: copy the style of `server_access_level_repo.go`. Use a transaction in `Delete` (check reference, then delete members and group).
+Config / env: none.
+
+Done when: `TestUserGroupRepo` covers create, duplicate name, rename, add/remove member, idempotent add, case-insensitive member, delete-in-use, protected group set/get/clear.
+How to test: `go test ./internal/repository/ -run TestUserGroupRepo` in `mcp-gateway-service` (same test DB helper as the F2 repo tests).
+
+Checklist before commit:
+- [ ] Tests written first and passing
+- [ ] `go test ./...`, `go vet ./...`, `gofmt -l .` clean
+- [ ] AutoMigrate adds the 3 tables; no change to existing tables
+- [ ] No email logged; diff surgical
+- [ ] Commit references F3 TODO 1
+
+### TODO 2 — Gateway: groups and protected-group admin API
+Owner: claude          Status: todo
+Depends on: TODO 1 (`UserGroupRepo`)
+Can run in parallel with: TODO 4, TODO 6
+Difficulty: D2 — admin CRUD with two guards
+Touches: auth, personal-data
+Estimate: M — uncertainty: low
+
+Context: admins manage groups and set a Leexi server's protected group (spec §6). Guards: no self-membership change, ASCII emails.
+Goal: the 8 endpoints of spec §6, admin-only.
+Scope: in — handlers, routes, `isAdminOnly`, wiring in `cmd/server`, tests / out — UI, header logic.
+
+Where: new `internal/api/user_group_handlers.go` + `_test.go`, `internal/api/handler.go` (routes + `isAdminOnly` prefixes `/api/v1/user-groups`, `/api/v1/server-protected-groups`), `cmd/server/main.go` (wire repo), `internal/api/openapi.go` if F2 endpoints are listed there.
+Contract: spec §6 exactly (paths, bodies, status codes, error body, log lines).
+Approach: copy `server_access_level_handlers.go` (503 when repo nil, caller email from the auth context, `isPrintableASCII`, `strings.EqualFold` for the own-email check). Check that the server exists with the server repo for the protected-group PUT.
+Config / env: none.
+
+Done when: `TestUserGroupHandlers` covers each row of §6, including 403 own email on add and remove, 400 `\u0001` email, 409 delete-in-use, non-admin 403 via `isAdminOnly`.
+How to test: `go test ./internal/api/ -run 'TestUserGroup|TestServerProtectedGroup'`.
+
+Checklist before commit:
+- [ ] Tests first; every §6 status code covered
+- [ ] `go test ./...`, `go vet ./...`, `gofmt -l .` clean
+- [ ] Routes admin-only (tested with a non-admin caller)
+- [ ] One log line per change, no other personal data logged
+- [ ] Commit references F3 TODO 2
+
+### TODO 3 — Gateway: send the protection headers
+Owner: claude          Status: todo
+Depends on: TODO 1, TODO 4
+Can run in parallel with: TODO 5, TODO 6
+Difficulty: D3 — access-control path, fail-closed rules, token path
+Touches: auth, personal-data
+Estimate: M — uncertainty: low
+
+Context: the gateway turns the protected group into the two headers of spec §4 for every request to a Leexi server.
+Goal: `X-Leexi-Protected-Participants` and `X-Leexi-Requester-UUID` set per spec §3–§4.
+Scope: in — header injection for both paths (end-user email, token/client creator), fail-closed cases, tests / out — mcp-leexi-service, admin API.
+
+Where: `internal/gateway/leexi_level.go` (+ new test file `leexi_protected_test.go`), `internal/gateway/scoped_gateway.go` (header constants, setter `SetUserGroups`), `cmd/server/main.go` (wire).
+Contract:
+- New interface in package `gateway`: `ProtectedGroupLookup { ProtectedGroup(serverID string) (string, bool, error); IsMember(groupID, email string) (bool, error); Members(groupID string) ([]string, error) }`, satisfied by `repository.UserGroupRepo`.
+- Constants `LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"`, `LeexiRequesterUUIDHeader = "X-Leexi-Requester-UUID"`.
+- Requester email = `scopetoken.EndUserEmailFromContext`, else `scopetoken.CreatorEmailFromContext` (TODO 4).
+- No protected group for the server → no new header.
+- Requester in the group → no new header.
+- Otherwise: Protected = Leexi UUIDs of the members found by `leexiAdmin.FindUserByEmail` (members without a Leexi user are skipped; empty UUIDs dropped). Requester-UUID = the requester's Leexi UUID, or omitted when none.
+- Group set but no member resolves to a UUID → no protected header (nothing to protect).
+- Any error (group lookup, membership, Leexi user list) → `X-Leexi-Allowed-Participants: 00000000-0000-0000-0000-000000000000`, no other Leexi header.
+- No requester email at all (no end user, no creator) and a group is set → deny sentinel.
+- Incoming client headers named `X-Leexi-*` are never forwarded (test it; fix if they are).
+Approach: call it from `injectLeexiHeader` after the F2 header logic, for both branches. Keep F2 behaviour unchanged when no group is set.
+Config / env: none.
+
+Done when: `TestLeexiProtectedHeaders` covers: no group; requester in group; requester not in group with and without a Leexi UUID; token path uses the creator; each error → sentinel; no requester → sentinel; client-supplied header not forwarded; F2 tests still pass.
+How to test: `go test ./internal/gateway/ -run 'TestLeexi'`.
+
+Checklist before commit:
+- [ ] Tests first; each fail-closed case covered
+- [ ] `go test ./...`, `go vet ./...`, `gofmt -l .` clean
+- [ ] F2 header tests unchanged and green
+- [ ] No email or UUID list logged beyond the existing F2 log style
+- [ ] Commit references F3 TODO 3
+
+### TODO 4 — Gateway: creator email in the request context
+Owner: claude          Status: todo
+Depends on: none
+Can run in parallel with: TODO 1, TODO 2, TODO 6
+Difficulty: D1 — one context value in two middlewares
+Touches: auth
+Estimate: S — uncertainty: low
+
+Context: on the scope-token and client_credentials paths there is no end-user email. F3 uses the credential creator as the requester (spec §3).
+Goal: `scopetoken.CreatorEmailFromContext(ctx) (string, bool)` returns the token's or OAuth2 client's `created_by`.
+Scope: in — context key + getter, set it in `internal/scopetoken/middleware.go` (scope token) and `internal/oauth2/middleware.go` (every OAuth2 grant: the client's `created_by`) / out — any use of it.
+Where: the two middleware files and their tests.
+Contract: `const CreatorEmailContextKey = "scope_creator_email"`; the getter returns `("", false)` when absent or empty. Set for every authenticated scope token and OAuth2 client, whatever its Leexi filter mode (also `none`).
+Approach: next to the existing `EndUserEmailContextKey` code.
+Config / env: none.
+
+Done when: tests show the value set for a scope token, a client_credentials client and an authorization_code client, and absent for an empty `created_by`.
+How to test: `go test ./internal/scopetoken/ ./internal/oauth2/`.
+
+Checklist before commit:
+- [ ] Tests first and passing
+- [ ] `go test ./...`, `go vet ./...`, `gofmt -l .` clean
+- [ ] Diff surgical; no behaviour change for existing filters
+- [ ] Commit references F3 TODO 4
+
+### TODO 5 — Frontend: Groups page and protected-group select
+Owner: claude          Status: todo
+Depends on: TODO 2 (API contract of spec §6; can start against the contract)
+Can run in parallel with: TODO 3, TODO 6
+Difficulty: D2 — new admin page + one select
+Touches: personal-data
+Estimate: M — uncertainty: low
+
+Context: admins need a screen to manage groups and to pick the protected group of the Leexi server.
+Goal: admin page "Groupes" and a "Groupe protégé" select in the existing Leexi "Accès" window.
+Scope: in — API client, types, page, route, nav entry (admin only), select, specs / out — any other server type.
+
+Where: `apps-microservices/mcp-gateway-frontend/src/api/user-groups.ts` + spec, `src/types/user-group.ts`, `src/views/UserGroupsView.vue` + spec, `src/router/index.ts` (route `/admin/groups`, admin guard like the other admin routes), the nav component that lists admin pages, `src/components/servers/ServerAccessLevelsModal.vue` + spec (select above the level list).
+Contract: spec §6. UI text in French: "Groupes", "Nouveau groupe", "Membres", "Ajouter un membre", "Groupe protégé", "Aucun". Own email: no remove button, label "(vous)".
+Approach: copy the patterns of `server-access-levels.ts` and `ServerAccessLevelsModal.vue` (local error, admin-only, snap back on error). Show the API `error` message on failure.
+Config / env: none.
+
+Done when: specs cover list/create/rename/delete group, add/remove member, own-email lock, 409 message, select save and clear.
+How to test: `npx vitest run src/api/user-groups.spec.ts src/views/UserGroupsView.spec.ts src/components/servers/ServerAccessLevelsModal.spec.ts`, `npx vue-tsc --noEmit -p tsconfig.app.json`, `npx eslint <changed files>`.
+
+Checklist before commit:
+- [ ] Specs first and passing
+- [ ] vue-tsc and eslint clean on changed files (20 vitest files already fail on the base branch: not ours)
+- [ ] Admin-only: no admin API call for non-admins
+- [ ] `tsconfig.app.tsbuildinfo` not committed
+- [ ] Commit references F3 TODO 5
+
+### TODO 6 — mcp-leexi-service: enforce the protected group
+Owner: claude          Status: todo
+Depends on: none (contract of spec §4)
+Can run in parallel with: TODO 1, TODO 2, TODO 3, TODO 4, TODO 5
+Difficulty: D3 — access control + search refill
+Touches: auth, personal-data, external-api
+Estimate: L — uncertainty: medium (Leexi list shape)
+
+Context: mcp-leexi-service is the only place that sees call content, so it enforces spec §3 and §7.
+Goal: transcript and summary refuse protected calls; search filters, refills and hides totals.
+Scope: in — read the two headers, the rule of §3, the search of §7, tests / out — gateway.
+
+Where: `apps-microservices/mcp-leexi-service/internal/transport/scope.go` (parse headers into the context like `AllowedParticipantsHeader`), `internal/tools/calls.go` + `calls_test.go`, `CLAUDE.md` of the service.
+Contract:
+- `transport.ProtectionFromContext(ctx) (protected []string, requester string, active bool)`; `active` = protected list non-empty.
+- `checkCallProtected(ctx, call) error`: nil when not active, when no protected UUID speaks, or when the requester speaks; else error "call involves a protected participant". Same speakers/owner extraction as `checkCallParticipantAllowed`; a call with neither → error (fail closed).
+- `handleGetCallTranscript` and `handleGetCallSummary` call it after `checkCallParticipantAllowed`.
+- `handleSearchCalls`: spec §7 when active; unchanged otherwise.
+Approach: reuse `extractSpeakerUUIDs` / `extractOwnerUUID`. Mark the 5-page ceiling with a `ponytail:` comment.
+Config / env: none.
+
+Done when: tests cover: not active; protected speaker + requester absent → refused; requester speaks → allowed; owner fallback; no participants → refused; search drops protected items, refills from the next page, stops at 5 extra pages, fetches a call when an item has no speakers, drops an item whose fetch fails, output has no Leexi total, missing `data` → error.
+How to test: `go test ./...` in `mcp-leexi-service` (fake Leexi HTTP server like the existing tests).
+
+Checklist before commit:
+- [ ] Tests first; each fail-closed case covered
+- [ ] `go test ./...`, `go vet ./...`, `gofmt -l .` clean
+- [ ] F2 tests unchanged and green
+- [ ] Service CLAUDE.md documents the two headers and the search output
+- [ ] Commit references F3 TODO 6
+
+### TODO 7 — Docs: gateway CLAUDE.md
+Owner: claude          Status: todo
+Depends on: TODO 2, TODO 3
+Can run in parallel with: none
+Difficulty: D1 — docs
+Touches: none
+Estimate: S — uncertainty: low
+
+Context: the gateway CLAUDE.md documents F2's Leexi access rules; F3 adds groups and the protected group.
+Goal: one bullet for user groups (API, guards) and one for the Leexi protected group (rule, headers, fail-closed, deploy order).
+Scope: in — the gateway CLAUDE.md / out — code.
+Where: `apps-microservices/mcp-gateway-service/CLAUDE.md`.
+Contract: matches spec §3–§6.
+Config / env: none.
+Done when: the two bullets exist and no older bullet contradicts them.
+How to test: read it against spec §3–§6.
+
+Checklist before commit:
+- [ ] Bullets match the code that shipped
+- [ ] Commit references F3 TODO 7
