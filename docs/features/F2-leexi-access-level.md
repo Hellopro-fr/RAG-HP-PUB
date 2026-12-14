@@ -4,7 +4,7 @@ Shipped 2026-12-14 · project RAG-HP-PUB · level D3
 ## For everyone
 - **Why:** gateway admins could read every Leexi call. An admin must see only their own calls unless someone gives them more.
 - **What it does now:** each user has an access level on the Leexi server: no access, own calls, team calls, or all calls. The level wins over the gateway role, in both directions: "no access" blocks even an admin, and a level opens Leexi to a user below the server's minimum role. A user with no level row gets all calls if they hold a server grant, else their own calls if they have a Leexi account, else nothing.
-- **How to use it:** an admin opens the Leexi server's details in the gateway UI and sets a level per email. Nobody can change their own level.
+- **How to use it:** an admin clicks the "Accès" button on the Leexi server's card (next to Supprimer) and sets a level per email. Nobody can change their own level.
 - **Also:** a scope token or OAuth2 client cannot read more Leexi calls than its creator's level. Each raw token value or client secret is shown only to the user who created it.
 - **Limits:** Leexi only (v1). Existing tokens keep their stored filter until someone edits them (see Left / watch).
 
@@ -19,7 +19,7 @@ Shipped 2026-12-14 · project RAG-HP-PUB · level D3
   - `token_handlers.go` (`rawTokenFor`) and `oauth2_handlers.go` (`clientSecretFor`): raw value only for the creator.
   - `internal/api/server_authorization_handlers.go`: grant create refuses the caller's own email (403) and non-ASCII emails (400).
   - `CLAUDE.md`: new bullet, and the auto-self and grant bullets updated for Leexi.
-  - Frontend: `src/api/server-access-levels.ts`, `src/types/server-access-level.ts`, and the panel in `src/components/servers/ServerDetailsModal.vue` (admins only).
+  - Frontend: `src/api/server-access-levels.ts`, `src/types/server-access-level.ts`, and `src/components/servers/ServerAccessLevelsModal.vue`, opened by the admin-only "Accès" button in `ServerCard.vue` (Leexi only) and wired in `ServersView.vue`.
 - **Decisions:**
   - Levels are deny/self/team/all. Priority: row, then grant = all, then a Leexi match = self, then deny.
   - Any admin may set levels, but never on their own email (403).
@@ -31,7 +31,7 @@ Shipped 2026-12-14 · project RAG-HP-PUB · level D3
 - **Cut (ponytail):** a generic level for other servers is not built. Add it when a second server needs it: the table is already keyed by server_id. There is no UI audit log of level changes, and no component test for the select snap-back.
 - **Verified by:**
   - Go: `go test ./...` in mcp-gateway-service (920+ tests). The key tests are `TestLeexiLevelHeader`, `TestGateLevelRow`, `TestServerAccessLevelHandlers`, `TestCapLeexiFilter`, `TestLeexiTokenPathDropsEmpty`, `TestTokenRawValueOwnerOnly`, `TestOAuth2SecretOwnerOnly` and `TestServerAuthorizationNoSelfGrant`.
-  - Frontend: vitest (`server-access-levels.spec.ts`, `ServerDetailsModal.spec.ts`), vue-tsc and eslint.
+  - Frontend: vitest (`server-access-levels.spec.ts`, `ServerAccessLevelsModal.spec.ts`, `ServerCard.spec.ts`, `ServerDetailsModal.spec.ts`), vue-tsc and eslint.
   - All gates are in `.unlazy/F2/gates/` (local, untracked).
 - **Left / watch:**
   1. At deploy, admins without a Leexi account and without a level row lose Leexi access. Set their rows first.

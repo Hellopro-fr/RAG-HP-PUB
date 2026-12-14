@@ -430,3 +430,27 @@ Approach: same order as the level PUT handler: trim, printable-ASCII check, Equa
 Done when: `TestServerAuthorizationNoSelfGrant` covers: own email → 403 and no row; own email in other case → 403;
 `own\u0001` → 400; another email → 201. Seen red before the fix.
 How to test: `go test ./internal/api/ -run TestServerAuthorizationNoSelfGrant -v`, then `go test ./...`
+
+### TODO 11 — "Accès" button on the server card
+Owner: claude          Status: done (sonnet medium)
+Depends on: TODO 5
+Can run in parallel with: none
+Difficulty: D1 — frontend only, moves an existing panel
+Touches: none
+Estimate: S — uncertainty: low
+
+Context: added 2026-12-14 after the user checked F2 locally: the access-level panel should open from a button on the
+server card, next to "Supprimer", not from inside the "Détails" window.
+Goal: an admin-only "Accès" icon button on the card of the Leexi server opens the access-level panel in its own modal;
+the panel is removed from ServerDetailsModal.
+Scope: in — move the panel (same API calls, labels, own-row lock, error handling) into a new modal, the card button, the
+view wiring, the component tests / out — backend, the API client, other servers.
+
+Where: new `src/components/servers/ServerAccessLevelsModal.vue` + `ServerAccessLevelsModal.spec.ts`,
+`src/components/servers/ServerCard.vue`, `src/views/ServersView.vue`, `src/components/servers/ServerDetailsModal.vue`
+(remove the panel) + `ServerDetailsModal.spec.ts` (drop or move the panel tests).
+Contract: ServerCard emits `accessLevels(serverId)`; the button shows only when `isAdmin && server.tool_prefix === 'leexi'`,
+with title "Accès" and the card's existing icon-button style.
+Done when: tests prove the button shows for admin+Leexi, is absent for non-admin and for other servers, and the new modal
+lists rows and locks the viewer's own row; ServerDetailsModal no longer calls the access-level API.
+How to test: `npx vitest run src/components/servers src/api/server-access-levels.spec.ts`, `npm run type-check`, eslint on the changed files.
