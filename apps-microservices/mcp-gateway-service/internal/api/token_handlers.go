@@ -129,6 +129,10 @@ func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": lerr.Error()})
 		return
 	}
+	if cerr := h.capLeexiScope(r.Context(), req.ServerIDs, mode, teamUUIDs, token.CreatedBy, false); cerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+		return
+	}
 	token.LeexiFilterMode = mode
 	token.LeexiAllowedUserUUIDs = userUUIDs
 	token.LeexiAllowedTeamUUIDs = teamUUIDs
@@ -322,6 +326,7 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 	// Allow rotating the Leexi ownership filter on an existing token. The
 	// creator email is read from the existing row so a non-owner cannot lift
 	// or relax the scope.
+	leexiMode, leexiTeams := existing.LeexiFilterMode, existing.LeexiAllowedTeamUUIDs
 	if req.LeexiFilter != nil {
 		mode, userUUIDs, teamUUIDs, lerr := resolveLeexiFilterForCreate(
 			r.Context(), h.leexiAdmin, req.LeexiFilter, existing.CreatedBy, false, /* scope-token path */
@@ -333,6 +338,21 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 		updates["leexi_filter_mode"] = mode
 		updates["leexi_allowed_user_uuids"] = userUUIDs
 		updates["leexi_allowed_team_uuids"] = teamUUIDs
+		leexiMode, leexiTeams = mode, teamUUIDs
+	}
+	// Cap the resulting filter whenever the request touches the Leexi scope
+	// (filter or server list), so adding the Leexi server later is capped too.
+	if req.LeexiFilter != nil || len(req.ServerIDs) > 0 {
+		scope := req.ServerIDs
+		if len(scope) == 0 {
+			for _, s := range existing.Servers {
+				scope = append(scope, s.ServerID)
+			}
+		}
+		if cerr := h.capLeexiScope(r.Context(), scope, leexiMode, leexiTeams, existing.CreatedBy, false); cerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+			return
+		}
 	}
 
 	// Symmetric handling for the Ringover filter.

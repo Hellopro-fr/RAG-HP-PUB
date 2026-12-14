@@ -117,6 +117,8 @@ type Handler struct {
 	bddCatalog  *bddcatalog.Client
 	// serverAuthRepo backs the /api/v1/server-authorizations admin CRUD.
 	serverAuthRepo *repository.ServerAuthorizationRepo
+	// accessLevelRepo backs the /api/v1/server-access-levels admin CRUD.
+	accessLevelRepo *repository.ServerAccessLevelRepo
 	// zohoImportRepo backs the /api/v1/zoho-imports/admin REST endpoints.
 	zohoImportRepo *repository.ZohoImportRepo
 	// hellodataLister fetches a hellodata backend's tools with an admin's

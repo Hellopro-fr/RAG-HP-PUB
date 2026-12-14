@@ -113,6 +113,10 @@ func (h *Handler) createOAuth2Client(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": lerr.Error()})
 		return
 	}
+	if cerr := h.capLeexiScope(r.Context(), req.ServerIDs, mode, teamUUIDs, creatorEmail, true); cerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+		return
+	}
 	client.LeexiFilterMode = mode
 	client.LeexiAllowedUserUUIDs = userUUIDs
 	client.LeexiAllowedTeamUUIDs = teamUUIDs
@@ -332,6 +336,7 @@ func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		updates["grant_types"] = &s
 	}
 
+	leexiMode, leexiTeams := existing.LeexiFilterMode, existing.LeexiAllowedTeamUUIDs
 	if req.LeexiFilter != nil {
 		mode, userUUIDs, teamUUIDs, lerr := resolveLeexiFilterForCreate(
 			r.Context(), h.leexiAdmin, req.LeexiFilter, existing.CreatedBy, true, /* OAuth2 client path */
@@ -343,6 +348,21 @@ func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		updates["leexi_filter_mode"] = mode
 		updates["leexi_allowed_user_uuids"] = userUUIDs
 		updates["leexi_allowed_team_uuids"] = teamUUIDs
+		leexiMode, leexiTeams = mode, teamUUIDs
+	}
+	// Cap the resulting filter whenever the request touches the Leexi scope
+	// (filter or server list), so adding the Leexi server later is capped too.
+	if req.LeexiFilter != nil || len(req.ServerIDs) > 0 {
+		scope := req.ServerIDs
+		if len(scope) == 0 {
+			for _, s := range existing.Servers {
+				scope = append(scope, s.ServerID)
+			}
+		}
+		if cerr := h.capLeexiScope(r.Context(), scope, leexiMode, leexiTeams, existing.CreatedBy, true); cerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+			return
+		}
 	}
 
 	if req.RingoverFilter != nil {

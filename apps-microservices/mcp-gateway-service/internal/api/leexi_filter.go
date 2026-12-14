@@ -3,9 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"strings"
 
+	"gorm.io/gorm"
+
+	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/db"
+	"mcp-gateway/internal/gateway"
 	"mcp-gateway/internal/leexiadmin"
 )
 
@@ -106,6 +113,75 @@ func resolveLeexiFilterForCreate(
 
 	// Unreachable: validLeexiFilterModes guards every branch above.
 	return "", nil, nil, fmt.Errorf("unhandled leexi_filter.mode %q", filter.Mode)
+}
+
+// capLeexiFilter returns a non-nil error (HTTP 400 message) when mode/teamUUIDs
+// exceed level (spec 4.4). Mode none (or empty) means "all calls", so only
+// level all may save it. "self" is accepted on OAuth2 clients only.
+func capLeexiFilter(level, mode string, teamUUIDs []string, creatorTeamUUID string, forOAuth2 bool) error {
+	ok := false
+	switch level {
+	case db.AccessLevelAll:
+		ok = true
+	case db.AccessLevelTeam:
+		ok = mode == LeexiFilterModeCreator || (mode == LeexiFilterModeSelf && forOAuth2) ||
+			(mode == LeexiFilterModeTeams && creatorTeamUUID != "" &&
+				len(teamUUIDs) == 1 && teamUUIDs[0] == creatorTeamUUID)
+	case db.AccessLevelSelf:
+		ok = mode == LeexiFilterModeCreator || (mode == LeexiFilterModeSelf && forOAuth2)
+	}
+	if ok {
+		return nil
+	}
+	return errLeexiCap(level)
+}
+
+func errLeexiCap(level string) error {
+	return fmt.Errorf("leexi filter exceeds your Leexi access level (%s)", level)
+}
+
+// capLeexiScope applies capLeexiFilter with the caller's effective Leexi level
+// on every Leexi server (tool_prefix "leexi") in serverIDs. A scope without a
+// Leexi server is not capped. teamUUIDs is the JSON column as stored. owner is
+// the email "creator" mode resolves to (the token/client CreatedBy): below
+// level all, the caller may use creator mode only on their own scope, else
+// editing another user's token would expose that user's calls. Any server
+// lookup error other than not-found refuses, so the cap fails closed.
+func (h *Handler) capLeexiScope(ctx context.Context, serverIDs []string, mode string, teamUUIDs json.RawMessage, owner string, forOAuth2 bool) error {
+	email := auth.UserEmailFromContext(ctx)
+	var teams []string
+	if len(teamUUIDs) > 0 {
+		if err := json.Unmarshal(teamUUIDs, &teams); err != nil {
+			return fmt.Errorf("decode leexi team_uuids: %w", err)
+		}
+	}
+	for _, sid := range serverIDs {
+		srv, err := h.repo.GetByID(sid)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			log.Printf("[api] leexi cap: read server %s: %v", sid, err)
+			return fmt.Errorf("cannot check your Leexi access level: server lookup failed")
+		}
+		if srv.ToolPrefix != "leexi" {
+			continue
+		}
+		level := gateway.NewScopedGateway(h.gw, nil, nil, nil).EffectiveLeexiLevel(ctx, email, sid)
+		creatorTeam := ""
+		if level == db.AccessLevelTeam && mode == LeexiFilterModeTeams && h.leexiAdmin.Enabled() {
+			if user, err := h.leexiAdmin.FindUserByEmail(ctx, email); err == nil {
+				creatorTeam = user.TeamUUID
+			}
+		}
+		if err := capLeexiFilter(level, mode, teams, creatorTeam, forOAuth2); err != nil {
+			return err
+		}
+		if mode == LeexiFilterModeCreator && level != db.AccessLevelAll && !strings.EqualFold(owner, email) {
+			return errLeexiCap(level)
+		}
+	}
+	return nil
 }
 
 // scopeTokenLeexiFilterToDTO renders the persisted columns into the response
