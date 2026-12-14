@@ -137,6 +137,7 @@
           @details="handleDetails"
           @discover="handleDiscover"
           @documentation="handleDocumentation"
+          @access-levels="accessLevelsServer = server"
         />
       </div>
 
@@ -155,6 +156,13 @@
       v-if="detailsServerId"
       :server-id="detailsServerId"
       @close="detailsServerId = undefined"
+    />
+
+    <ServerAccessLevelsModal
+      v-if="accessLevelsServer"
+      :server-id="accessLevelsServer.id"
+      :server-name="accessLevelsServer.name"
+      @close="accessLevelsServer = undefined"
     />
 
     <ImportModal
@@ -185,6 +193,7 @@ import { useToast } from '@/composables/useToast'
 import PageBreadcrumb from '@/components/common/PageBreadcrumb.vue'
 import ServerCard from '@/components/servers/ServerCard.vue'
 import ServerDetailsModal from '@/components/servers/ServerDetailsModal.vue'
+import ServerAccessLevelsModal from '@/components/servers/ServerAccessLevelsModal.vue'
 import ImportModal from '@/components/servers/ImportModal.vue'
 import ConfirmDialog from '@/components/shared/ConfirmDialog.vue'
 import FilterPanel from '@/components/shared/FilterPanel.vue'
@@ -197,6 +206,7 @@ const toast = useToast()
 
 const showImportModal = ref(false)
 const detailsServerId = ref<string>()
+const accessLevelsServer = ref<Server>()
 const deletingServerId = ref<string>()
 const discoveringAll = ref(false)
 
