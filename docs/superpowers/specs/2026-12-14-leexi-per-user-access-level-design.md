@@ -328,3 +328,54 @@ Gates:
 - CHECK: `grep -c "server_access_levels" CLAUDE.md` EXPECT: 2 or more
 
 Checklist additions: none.
+
+### TODO 7 — No empty Leexi header on the token path
+Owner: claude          Status: todo
+Depends on: TODO 3 (both edit internal/gateway; run after it is committed)
+Can run in parallel with: TODO 4, TODO 5
+Difficulty: D2 — one guard, fail-open fix
+Touches: auth
+Estimate: S — uncertainty: low
+
+Context: added 2026-12-14 after the TODO 2 review. mcp-leexi-service reads an empty `X-Leexi-Allowed-Participants`
+as unrestricted (`transport/scope.go`, `raw == ""`). On requests without an end-user email (scope tokens,
+client_credentials), `resolveLeexiParticipants` can return UUID lists that contain only empty strings
+(modes `users`/`creator` with a stored empty UUID, mode `teams` whose members all have an empty UUID).
+The join then gives `""` and the call reads every Leexi call.
+Goal: the token path never emits an empty participant value; empty entries are dropped, and an empty result sends the deny sentinel.
+Scope: in — the no-email Leexi path in `internal/gateway/leexi_level.go` (`resolveLeexiParticipants` or its caller) / out — the email path (TODO 2), stored token data.
+
+Where: `internal/gateway/leexi_level.go` (or `scoped_gateway.go` if `resolveLeexiParticipants` lives there) + `internal/gateway/leexi_level_test.go`.
+Contract: no signature change.
+Approach: filter empty strings once, right before the join; reuse the TODO 2 helper if one exists.
+Config / env: none
+
+Done when: `TestLeexiTokenPathDropsEmpty` covers: mode users with `[""]` → sentinel; mode users with `["", "u-1"]` → `u-1`; mode teams whose members all have an empty UUID → sentinel.
+How to test: `go test ./internal/gateway/ -run TestLeexiTokenPathDropsEmpty -v`, then `go test ./...`
+
+### TODO 8 — Raw scope-token value only for its creator
+Owner: claude          Status: todo
+Depends on: TODO 4 (both edit internal/api/token_handlers.go; run after it is committed)
+Can run in parallel with: TODO 5, TODO 7
+Difficulty: D3 — secret exposure, admin behaviour change
+Touches: auth, secrets
+Estimate: S — uncertainty: low
+
+Context: added 2026-12-14 after the TODO 4 review (decision: hide others' raw tokens). `GET /api/v1/tokens` and the
+single-token GET return the decrypted raw value of every scope token to every admin (`token_handlers.go` ~:56-68,
+`ListAll`). An admin restricted to Leexi level `self` can copy another admin's Leexi token with filter `none` and read
+every call, so the per-user level does not hold for admins.
+Goal: the raw token value is returned only to the token's creator (`created_by`, case-insensitive). Other callers get the
+same JSON without the raw value (field omitted or empty, the same shape for list and get).
+Scope: in — list and get token responses, their tests, and the gateway frontend if it reads the raw value of a token it
+did not create (show "—" or hide the copy button) / out — the create response (the creator always gets it), OAuth2
+client secrets, the token data in the DB.
+
+Where: `internal/api/token_handlers.go` (+ the token DTO file if the raw field lives there), `internal/api/*token*_test.go`;
+`apps-microservices/mcp-gateway-frontend/src/**` only if a view breaks on a missing raw value.
+Contract: no new endpoint; the raw-value field becomes absent/empty for non-creators.
+Approach: one helper that blanks the raw value unless `strings.EqualFold(token.CreatedBy, callerEmail)`; apply it in list and get.
+
+Done when: `TestTokenRawValueOwnerOnly` covers: creator sees the raw value in list and get; another admin sees no raw value in
+list and get; create response unchanged.
+How to test: `go test ./internal/api/ -run TestTokenRawValueOwnerOnly -v`, then `go test ./...`
