@@ -645,6 +645,37 @@ type ServerAuthorization struct {
 
 func (ServerAuthorization) TableName() string { return "server_authorizations" }
 
+// Access levels a user can hold on a server (server_access_levels.level).
+const (
+	AccessLevelDeny = "deny"
+	AccessLevelSelf = "self"
+	AccessLevelTeam = "team"
+	AccessLevelAll  = "all"
+)
+
+// ServerAccessLevel stores the per-user access level on a server. It sits
+// beside ServerAuthorization and never changes it. Primary key is
+// (server_id, email).
+type ServerAccessLevel struct {
+	ServerID  string    `gorm:"type:char(36);primaryKey" json:"server_id"`
+	Email     string    `gorm:"type:varchar(255);primaryKey" json:"email"`
+	Level     string    `gorm:"type:varchar(8);not null" json:"level"`
+	CreatedBy string    `gorm:"type:varchar(255);not null;default:''" json:"created_by"`
+	CreatedAt time.Time `gorm:"type:datetime(3);autoCreateTime" json:"created_at"`
+	UpdatedAt time.Time `gorm:"type:datetime(3);autoUpdateTime" json:"updated_at"`
+}
+
+func (ServerAccessLevel) TableName() string { return "server_access_levels" }
+
+// ValidAccessLevel reports whether level is one of the four known levels.
+func ValidAccessLevel(level string) bool {
+	switch level {
+	case AccessLevelDeny, AccessLevelSelf, AccessLevelTeam, AccessLevelAll:
+		return true
+	}
+	return false
+}
+
 // ZohoImport stores per-user and admin Zoho upstream URLs used by
 // mcp-zoho-service for per-call routing. Rows are written by the gateway
 // (sheet-import handler + admin REST endpoint) and read by the service.

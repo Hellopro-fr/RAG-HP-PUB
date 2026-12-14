@@ -61,6 +61,7 @@ func Connect(dsn string) (*gorm.DB, error) {
 		&ScopeTokenBDDTable{},
 		&OAuth2ClientBDDTable{},
 		&ServerAuthorization{},
+		&ServerAccessLevel{},
 		&ZohoImport{},
 		&ZohoImportTool{},
 		&SSOSession{},
