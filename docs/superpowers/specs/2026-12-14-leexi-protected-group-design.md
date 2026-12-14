@@ -148,9 +148,9 @@ Estimate: M — uncertainty: low
 
 Context: admins manage groups and set a Leexi server's protected group (spec §6). Guards: no self-membership change, ASCII emails.
 Goal: the 8 endpoints of spec §6, admin-only.
-Scope: in — handlers, routes, `isAdminOnly`, wiring in `cmd/server`, tests / out — UI, header logic.
+Scope: in — handlers, routes, `isAdminOnly`, wiring in `internal/app/app.go`, tests / out — UI, header logic.
 
-Where: new `internal/api/user_group_handlers.go` + `_test.go`, `internal/api/handler.go` (routes + `isAdminOnly` prefixes `/api/v1/user-groups`, `/api/v1/server-protected-groups`), `cmd/server/main.go` (wire repo), `internal/api/openapi.go` if F2 endpoints are listed there.
+Where: new `internal/api/user_group_handlers.go` + `_test.go`, `internal/api/handler.go` (routes + `isAdminOnly` prefixes `/api/v1/user-groups`, `/api/v1/server-protected-groups`), `internal/app/app.go` (wire repo), `internal/api/openapi.go` if F2 endpoints are listed there.
 Contract: spec §6 exactly (paths, bodies, status codes, error body, log lines).
 Approach: copy `server_access_level_handlers.go` (503 when repo nil, caller email from the auth context, `isPrintableASCII`, `strings.EqualFold` for the own-email check). Check that the server exists with the server repo for the protected-group PUT.
 Config / env: none.
@@ -177,7 +177,7 @@ Context: the gateway turns the protected group into the two headers of spec §4 
 Goal: `X-Leexi-Protected-Participants` and `X-Leexi-Requester-UUID` set per spec §3–§4.
 Scope: in — header injection for both paths (end-user email, token/client creator), fail-closed cases, tests / out — mcp-leexi-service, admin API.
 
-Where: `internal/gateway/leexi_level.go` (+ new test file `leexi_protected_test.go`), `internal/gateway/scoped_gateway.go` (header constants, setter `SetUserGroups`), `cmd/server/main.go` (wire).
+Where: `internal/gateway/leexi_level.go` (+ new test file `leexi_protected_test.go`), `internal/gateway/scoped_gateway.go` (header constants, setter `SetUserGroups`), `internal/app/app.go` (wire).
 Contract:
 - New interface in package `gateway`: `ProtectedGroupLookup { ProtectedGroup(serverID string) (string, bool, error); IsMember(groupID, email string) (bool, error); Members(groupID string) ([]string, error) }`, satisfied by `repository.UserGroupRepo`.
 - Constants `LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"`, `LeexiRequesterUUIDHeader = "X-Leexi-Requester-UUID"`.
@@ -239,7 +239,7 @@ Context: admins need a screen to manage groups and to pick the protected group o
 Goal: admin page "Groupes" and a "Groupe protégé" select in the existing Leexi "Accès" window.
 Scope: in — API client, types, page, route, nav entry (admin only), select, specs / out — any other server type.
 
-Where: `apps-microservices/mcp-gateway-frontend/src/api/user-groups.ts` + spec, `src/types/user-group.ts`, `src/views/UserGroupsView.vue` + spec, `src/router/index.ts` (route `/admin/groups`, admin guard like the other admin routes), the nav component that lists admin pages, `src/components/servers/ServerAccessLevelsModal.vue` + spec (select above the level list).
+Where: `apps-microservices/mcp-gateway-frontend/src/api/user-groups.ts` + spec, `src/types/user-group.ts`, `src/views/UserGroupsView.vue` + spec, `src/router/index.ts` (route `/admin/groups`, admin guard like the other admin routes), `src/components/layout/AppSidebar.vue` (admin nav entry), `src/components/servers/ServerAccessLevelsModal.vue` + spec (select above the level list).
 Contract: spec §6. UI text in French: "Groupes", "Nouveau groupe", "Membres", "Ajouter un membre", "Groupe protégé", "Aucun". Own email: no remove button, label "(vous)".
 Approach: copy the patterns of `server-access-levels.ts` and `ServerAccessLevelsModal.vue` (local error, admin-only, snap back on error). Show the API `error` message on failure.
 Config / env: none.
