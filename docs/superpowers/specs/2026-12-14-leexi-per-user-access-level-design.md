@@ -379,3 +379,26 @@ Approach: one helper that blanks the raw value unless `strings.EqualFold(token.C
 Done when: `TestTokenRawValueOwnerOnly` covers: creator sees the raw value in list and get; another admin sees no raw value in
 list and get; create response unchanged.
 How to test: `go test ./internal/api/ -run TestTokenRawValueOwnerOnly -v`, then `go test ./...`
+
+### TODO 9 — OAuth2 client secret only for its creator
+Owner: claude          Status: todo
+Depends on: TODO 8 (same package, same pattern; run after it is committed)
+Can run in parallel with: TODO 5
+Difficulty: D3 — secret exposure, admin behaviour change
+Touches: auth, secrets
+Estimate: S — uncertainty: low
+
+Context: added 2026-12-14 after the TODO 8 report (decision: same rule as scope tokens). `oauth2_handlers.go` returns the
+decrypted client secret (`DecryptSecret`) to every admin in list, get, update and revoke (~:60, :297, :485, :530).
+An admin at Leexi level `self` can copy another admin's OAuth2 client that has Leexi filter `none` and read every call.
+Goal: a decrypted OAuth2 client secret is returned only to the client's creator (case-insensitive on the stored creator
+email). Others get the same JSON without the secret. Same rule and helper style as TODO 8 (`rawTokenFor`).
+Scope: in — every OAuth2 client response that returns the decrypted secret, its test, the frontend only if a view breaks on
+a missing secret / out — the create response (the creator always gets it), scope tokens (TODO 8), stored data.
+Note: OAuth2 clients have no regenerate/rotate endpoint (checked 2026-12-14); the 4th response is revoke.
+DCR clients are stored with an empty creator, so no admin sees their secret after this change (fail-closed, same as TODO 8).
+
+Where: `internal/api/oauth2_handlers.go`, new `internal/api/oauth2_secret_owner_test.go`.
+Contract: no new endpoint; the secret field becomes absent/empty for non-creators.
+Done when: `TestOAuth2SecretOwnerOnly` covers list, get, update and revoke for creator and non-creator, and create unchanged.
+How to test: `go test ./internal/api/ -run TestOAuth2SecretOwnerOnly -v`, then `go test ./...`
