@@ -1,0 +1,330 @@
+# Per-user access level per MCP server (Leexi first): design
+
+Board task: F2 (project RAG-HP-PUB). Level: D3. Base branch: `origin/features/poc` (commit 352b41853).
+Service: `apps-microservices/mcp-gateway-service` (Go) + `apps-microservices/mcp-gateway-frontend` (Vue 3 / Vite).
+No change in `apps-microservices/mcp-leexi-service`: it already enforces `X-Leexi-Allowed-Participants`.
+
+## 1. Problem
+
+A gateway admin can read every Leexi call. Today (`origin/features/poc`) three paths give "all calls":
+
+1. A `server_authorizations` row on the Leexi server: `requestHeadersFor` Step 0 sends no participant header.
+2. An admin whose email has no Leexi match (or the Leexi lookup fails): `tryAutoSelfLeexi` falls through
+   to the token/client filter, and filter `none` sends no header.
+3. An `mcp_…` scope token (no end-user email) with Leexi filter `none`. Any admin can create one.
+
+Goal: an admin sets, per user and per server, an access level that has absolute priority over role,
+`min_role`, grants and token filters. v1 covers the Leexi server only. The table is keyed per server,
+so a later service only adds its own meaning of the levels.
+
+## 2. Decisions (board F2, answered 2026-12-14)
+
+- Levels: `deny`, `self`, `team`, `all`.
+- Absolute priority both ways: `deny` blocks even an admin; `self`/`team`/`all` open a server even below `min_role`.
+- Who sets levels: any gateway admin, never on their own email (create, change or delete).
+- v1 service: Leexi only. The API refuses a row on a server whose `tool_prefix` is not `leexi`.
+- Scope tokens: when a token or OAuth2 client includes the Leexi server, its Leexi filter is capped by the
+  creator's effective level. Existing tokens are not changed.
+
+## 3. Data model
+
+New GORM model in `internal/db/models.go`, added to `AutoMigrate` in `internal/db/mysql.go`:
+
+```go
+const (
+    AccessLevelDeny = "deny"
+    AccessLevelSelf = "self"
+    AccessLevelTeam = "team"
+    AccessLevelAll  = "all"
+)
+
+type ServerAccessLevel struct {
+    ServerID  string    `gorm:"type:char(36);primaryKey" json:"server_id"`
+    Email     string    `gorm:"type:varchar(255);primaryKey" json:"email"`
+    Level     string    `gorm:"type:varchar(8);not null" json:"level"`
+    CreatedBy string    `gorm:"type:varchar(255);not null;default:''" json:"created_by"`
+    CreatedAt time.Time `gorm:"type:datetime(3);autoCreateTime" json:"created_at"`
+    UpdatedAt time.Time `gorm:"type:datetime(3);autoUpdateTime" json:"updated_at"`
+}
+func (ServerAccessLevel) TableName() string { return "server_access_levels" }
+```
+
+`server_authorizations` does not change. `ServerAuthorizationRepo.IsAuthorized` keeps its meaning
+("full access"), because the gate, the consent screens, the Zoho admin escalation and the hellodata
+`X-End-User-Granted` header all read it that way. A level row never goes through `IsAuthorized`.
+
+## 4. Resolution rules
+
+### 4.1 Effective Leexi level of an email (one function, used by 4.2 and 4.4)
+
+`effectiveLeexiLevel(email, serverID)`, in this order:
+1. Level lookup error → `deny` (fail closed, logged).
+2. A `server_access_levels` row → its level.
+3. A `server_authorizations` row on `serverID` → `all` (today's Step 0).
+4. The email matches a Leexi user → `self` (today's auto-self).
+5. Otherwise → `deny`. This closes path 2: an admin with no Leexi match no longer falls through.
+
+### 4.2 Leexi participant header (`requestHeadersFor`, Leexi branch)
+
+- Request with an end-user email: compute 4.1, then
+  - `deny` → deny sentinel `00000000-0000-0000-0000-000000000000`;
+  - `self` → the user's Leexi UUID (no match → sentinel);
+  - `team` → `ResolveTeamMembers([user.team_uuid])` (no team → the user's own UUID; error → sentinel);
+  - `all` → no header.
+  The token/client Leexi filter is not read on this path (today auto-self already overrides it).
+- Request without email (scope token, client_credentials): the token filter, as today (`resolveLeexiParticipants`).
+
+The Step 0 bypass must not skip the level: a `server_access_levels` row is read before Step 0 for the Leexi
+backend. Other backends keep Step 0 as is.
+
+Behaviour change to announce: an admin with no Leexi account loses all-calls access until an admin
+gives them an `all` row. A user who holds a grant and gets a `self` row is restricted (row wins).
+
+### 4.3 Server gate (visibility and call)
+
+`GateOrGrantAllowsEmail` (and so `FilterServersByGate`, the runtime gate and the consent screens) reads
+the level row first:
+- row `deny` → false, whatever the role, the grant or `min_role` (an empty `min_role` included);
+- row `self`/`team`/`all` → true;
+- no row or nil lookup → today's rule; lookup error → false.
+
+### 4.4 Creator cap on tokens and OAuth2 clients
+
+On create and update of a scope token or OAuth2 client whose `server_ids` include a server with
+`tool_prefix = leexi`, compute 4.1 for the creator email (`auth.UserEmailFromContext`), then:
+- `all` → any Leexi filter mode is accepted;
+- `team` → accepted modes: `creator`, `self` (OAuth2 only), `teams` with exactly the creator's own team UUID;
+- `self` → accepted modes: `creator`, `self` (OAuth2 only);
+- `deny` → the request is refused.
+Refused → HTTP 400 `{"error": "leexi filter exceeds your Leexi access level (<level>)"}`.
+`none` counts as "all calls", so only a creator with `all` can save it.
+
+## 5. Admin API
+
+Registered next to `/api/v1/server-authorizations` in `internal/api/handler.go`, same admin-only guard:
+
+- `GET /api/v1/server-access-levels?server_id=<id>` → `200 {"levels": [ServerAccessLevel...]}`
+- `PUT /api/v1/server-access-levels` body `{"server_id", "email", "level"}` → `200` with the row (upsert)
+- `DELETE /api/v1/server-access-levels/{server_id}/{email}` → `204`
+
+Errors: `400` invalid level, empty email or unknown server; `400` server `tool_prefix` is not `leexi`;
+`403 {"error": "you cannot change your own access level"}` when `email` equals the caller email
+(case-insensitive); `503` when the repository is not wired. `created_by` = caller email.
+
+## 6. Rejected options
+
+- B: a generic policy engine with a per-service level catalogue. No second service needs it yet.
+- C: only close path 2. Gives no per-user control.
+
+## 7. Residual risks
+
+- Existing `mcp_…` tokens with filter `none` keep reading all calls. Audit them once with
+  `SELECT id, name, created_by FROM scope_tokens WHERE leexi_filter_mode = 'none'` on the gateway DB, then
+  revoke or edit them. Out of scope for the code. (Table name from `db.ScopeToken`: verify `TableName()`.)
+- An admin can still raise another admin's level. Accepted (q4: "any admin, not on self").
+- One extra indexed DB read per Leexi call (no cache, so a change applies on the next call).
+
+## 8. TODOs
+
+Run all Go commands from `apps-microservices/mcp-gateway-service`, all frontend commands from
+`apps-microservices/mcp-gateway-frontend`. Work on a branch made from `origin/features/poc`.
+Each TODO uses the standard "Checklist before commit" of the team spec format; additions are listed per TODO.
+The runnable gates are in `.unlazy/F2/gates/leaf-todo-<n>.md`; they win over the Gates lines below.
+
+### TODO 1 — Model and repository for `server_access_levels`
+Owner: unassigned          Status: todo
+Depends on: none
+Can run in parallel with: none (TODOs 2–5 use its contract)
+Difficulty: D1 — one table, additive
+Touches: migration
+Estimate: S — uncertainty: low
+
+Context: per-user access levels need a table. It sits beside `server_authorizations` and never changes it.
+Goal: the `ServerAccessLevel` model, its AutoMigrate entry and a repository.
+Scope: in — model, constants, AutoMigrate, repo + tests / out — any use of the repo.
+
+Where: `internal/db/models.go`, `internal/db/mysql.go`, new `internal/repository/server_access_level_repo.go` + `_test.go`.
+Contract: model and constants exactly as in section 3. Repository:
+```go
+func NewServerAccessLevelRepo(d *gorm.DB) *ServerAccessLevelRepo
+// Level returns (level, true, nil) for a row, ("", false, nil) for no row, ("", false, err) on a DB error.
+func (r *ServerAccessLevelRepo) Level(serverID, email string) (string, bool, error)
+func (r *ServerAccessLevelRepo) Upsert(row *db.ServerAccessLevel) error // insert or update level + created_by
+func (r *ServerAccessLevelRepo) Delete(serverID, email string) error
+func (r *ServerAccessLevelRepo) ListByServer(serverID string) ([]db.ServerAccessLevel, error)
+func ValidAccessLevel(level string) bool // in package db
+```
+Approach: copy the style of `server_authorization_repo.go` and its test setup. Unlike `IsAuthorized`,
+`Level` must return the DB error (callers fail closed on it). Compare emails the same way grants do.
+Config / env: none
+
+Done when: `TestServerAccessLevelRepo_*` cover row, no row, upsert overwrite, delete, list, and a closed-DB error.
+How to test: `go test ./internal/repository/ -run ServerAccessLevel -v`
+
+Gates:
+- CHECK: `go test ./internal/repository/ -run ServerAccessLevel` EXPECT: exit 0
+- CHECK: `go vet ./internal/db/ ./internal/repository/` EXPECT: exit 0
+- CHECK: `grep -n "ServerAccessLevel{}" internal/db/mysql.go` EXPECT: one match
+
+Checklist additions: migration by AutoMigrate checked on a local MySQL boot if available, else N/A with reason.
+"Risky? feature flag" N/A: additive table, unused until TODO 2.
+
+### TODO 2 — Level-first Leexi participant header
+Owner: unassigned          Status: todo
+Depends on: TODO 1 (repo contract)
+Can run in parallel with: TODO 3, TODO 4, TODO 6
+Difficulty: D3 — decides which calls a user reads
+Touches: auth, personal-data
+Estimate: M — uncertainty: low (code paths read)
+
+Context: `requestHeadersFor` in `internal/gateway/scoped_gateway.go` builds `X-Leexi-Allowed-Participants`.
+Today Step 0 (grant) and the admin fall-through in `tryAutoSelfLeexi` can send no header (all calls).
+Goal: for requests with an end-user email, the header comes only from the effective level (spec 4.1, 4.2).
+Scope: in — Leexi branch of `requestHeadersFor`, `injectLeexiHeader`, `tryAutoSelfLeexi`, a new
+`EffectiveLeexiLevel` / out — Ringover, Zoho, BDD, hellodata branches; the server gate (TODO 3).
+
+Where: `internal/gateway/scoped_gateway.go`, new `internal/gateway/leexi_level.go` + `leexi_level_test.go`, wiring in `internal/app/app.go`.
+Contract:
+```go
+type AccessLevelLookup interface { Level(serverID, email string) (string, bool, error) }
+func (sg *ScopedGateway) SetAccessLevels(l AccessLevelLookup)
+// EffectiveLeexiLevel implements spec 4.1. Exported: TODO 4 calls it for the creator cap.
+func (sg *ScopedGateway) EffectiveLeexiLevel(ctx context.Context, email, serverID string) string
+```
+Approach: in `requestHeadersFor`, for a backend with `ToolPrefix == leexiToolPrefix` and an email on ctx,
+run the level path before Step 0. Keep identity forwarding (`injectAgentIdentity`) first. Reuse
+`leexiAdmin.FindUserByEmail` and `leexiAdmin.ResolveTeamMembers`. Every error → deny sentinel. A nil
+`AccessLevelLookup` behaves as "no row".
+Config / env: none
+
+Done when: table test `TestLeexiLevelHeader` covers: row deny/self/team/all; team with no team_uuid; grant
+without row → no header; grant + row self → own UUID; admin with no Leexi match and no row → sentinel;
+level lookup error → sentinel; no email → token filter unchanged.
+How to test: `go test ./internal/gateway/ -run 'LeexiLevel|Leexi' -v`, then `go test ./...`
+
+Gates:
+- CHECK: `go test ./internal/gateway/ -run LeexiLevel` EXPECT: exit 0
+- CHECK: `go test ./...` EXPECT: exit 0
+- CHECK: `go vet ./...` EXPECT: exit 0
+
+Checklist additions: log lines carry the level and mode only, never the participant UUID list.
+
+### TODO 3 — Level row first in the server gate
+Owner: unassigned          Status: todo
+Depends on: TODO 1 (repo contract), TODO 2 (`AccessLevelLookup` interface)
+Can run in parallel with: TODO 4, TODO 6
+Difficulty: D3 — visibility of servers for every user
+Touches: auth
+Estimate: S — uncertainty: low
+
+Context: `GateOrGrantAllowsEmail` in `internal/gateway/access_gate.go` decides who sees and calls a server
+(runtime and OAuth2 consent screens via `FilterServersByGate`).
+Goal: a level row wins (spec 4.3).
+Scope: in — `GateOrGrantAllowsEmail`, `FilterServersByGate`, their callers / out — `Neo4jAccess` (Leexi is
+not a restricted backend), `IsAuthorized`.
+
+Where: `internal/gateway/access_gate.go` + `access_gate_test.go`; callers from `grep -rn "GateOrGrantAllowsEmail\|FilterServersByGate" internal/`.
+Contract: add a final parameter `levels AccessLevelLookup` to both functions; nil keeps today's behaviour.
+Approach: level check first, before the empty-`min_role` shortcut, so `deny` also hides a public server.
+Lookup error → false.
+Config / env: none
+
+Done when: `TestGateLevelRow` covers deny with admin role, deny with empty min_role, self below min_role,
+no row (unchanged), nil lookup (unchanged), lookup error.
+How to test: `go test ./internal/gateway/ ./internal/authserver/ -v -run 'Gate|Level'`, then `go test ./...`
+
+Gates:
+- CHECK: `go test ./internal/gateway/ -run GateLevelRow` EXPECT: exit 0
+- CHECK: `go test ./...` EXPECT: exit 0
+
+Checklist additions: none.
+
+### TODO 4 — Admin API for access levels + creator cap on tokens
+Owner: unassigned          Status: todo
+Depends on: TODO 1, TODO 2 (`EffectiveLeexiLevel`)
+Can run in parallel with: TODO 3, TODO 6
+Difficulty: D3 — admin write path and token creation
+Touches: auth
+Estimate: M — uncertainty: low
+
+Context: admins need to set levels; a restricted admin must not get around their level with a token.
+Goal: the endpoints of spec section 5 and the cap of spec 4.4.
+Scope: in — new handlers, route registration, cap in scope-token and OAuth2-client create/update / out — UI.
+
+Where: new `internal/api/server_access_level_handlers.go` + `_test.go`, `internal/api/handler.go`,
+`internal/api/token_handlers.go`, `internal/api/oauth2_handlers.go`, `internal/api/leexi_filter.go`.
+Contract: HTTP exactly as spec section 5. Cap:
+```go
+// capLeexiFilter returns a non-nil error (HTTP 400 message) when mode/teamUUIDs exceed level.
+func capLeexiFilter(level, mode string, teamUUIDs []string, creatorTeamUUID string, forOAuth2 bool) error
+```
+Approach: copy `server_authorization_handlers.go` for guard, JSON and errors. Self-edit check compares
+emails case-insensitively. The cap runs only when `server_ids` contain a server with `tool_prefix = leexi`
+(read the server rows through the existing server repo). Call the cap after `resolveLeexiFilterForCreate`.
+Config / env: none
+
+Done when: `TestServerAccessLevelHandlers` and `TestCapLeexiFilter` cover: PUT/GET/DELETE happy path; PUT own email → 403; DELETE own email → 403; bad level → 400;
+non-Leexi server → 400; `capLeexiFilter` table (all/team/self/deny × none/users/teams/creator/self);
+token create with `none` by a `self` creator → 400; token without the Leexi server → not capped.
+How to test: `go test ./internal/api/ -run 'AccessLevel|CapLeexi' -v`, then `go test ./...`
+
+Gates:
+- CHECK: `go test ./internal/api/ -run AccessLevel` EXPECT: exit 0
+- CHECK: `go test ./internal/api/ -run CapLeexi` EXPECT: exit 0
+- CHECK: `go test ./...` EXPECT: exit 0
+
+Checklist additions: refusal paths log no more personal data than `server_authorization_handlers.go` does.
+
+### TODO 5 — Access-level panel in the gateway frontend
+Owner: unassigned          Status: todo
+Depends on: TODO 4 (HTTP contract)
+Can run in parallel with: none
+Difficulty: D1 — one panel, admin only
+Touches: none
+Estimate: S — uncertainty: low
+
+Context: admins set levels from the server details of the Leexi server.
+Goal: list, add/change and delete rows for one server. UI text in French.
+Scope: in — API client, type, panel in `ServerDetailsModal.vue` shown only when `tool_prefix === 'leexi'` / out — other servers.
+
+Where: new `src/api/server-access-levels.ts` + `.spec.ts`, new `src/types/server-access-level.ts`,
+`src/components/servers/ServerDetailsModal.vue`.
+Contract: consumes spec section 5. Labels: `Aucun accès`, `Ses appels`, `Appels de son équipe`, `Tous les appels`.
+Approach: copy `src/api/server-authorizations.ts` and its spec. Show the API error text on 400/403.
+Config / env: none
+
+Done when: the API spec tests list/put/delete and error mapping; the panel is hidden for non-Leexi servers.
+How to test: `npm test -- server-access-levels`, `npm run type-check`, `npm run lint`
+
+Gates:
+- CHECK: `npm test -- server-access-levels` EXPECT: exit 0
+- CHECK: `npm run type-check` EXPECT: exit 0
+- CHECK: `npm run lint` EXPECT: exit 0
+
+Checklist additions: a row on the viewer's own email shows the edit controls disabled.
+
+### TODO 6 — Docs: gateway CLAUDE.md
+Owner: unassigned          Status: todo
+Depends on: none (write from this spec; adjust after TODOs 2–4 if a contract changed)
+Can run in parallel with: TODO 2, TODO 3, TODO 4
+Difficulty: D0 — docs only
+Touches: none
+Estimate: S — uncertainty: low
+
+Context: `apps-microservices/mcp-gateway-service/CLAUDE.md` documents the Leexi filter (Conventions) and
+the endpoints (API Endpoints). Both change.
+Goal: document `server_access_levels`, the resolution order of spec 4.1–4.4 and the three endpoints.
+Scope: in — that file / out — feature doc (written at ship time).
+
+Where: `apps-microservices/mcp-gateway-service/CLAUDE.md`.
+Contract: none.
+Approach: edit the existing Leexi bullet under Conventions; add the endpoints to the API table.
+Config / env: none
+
+Done when: the Leexi bullet names the level table and states that a row wins over role, grant and filter.
+How to test: read the diff.
+
+Gates:
+- CHECK: `grep -c "server_access_levels" CLAUDE.md` EXPECT: 2 or more
+
+Checklist additions: none.
