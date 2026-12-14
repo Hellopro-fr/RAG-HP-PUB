@@ -118,6 +118,10 @@ Errors: `400` invalid level, empty email or unknown server; `400` server `tool_p
 
 ## 7. Residual risks
 
+- Leexi is identified only by `tool_prefix == "leexi"`. An admin can register the mcp-leexi-service URL under another
+  prefix (or edit the prefix); calls through that server get no header and no creator cap, and mcp-leexi-service reads an
+  absent header as unrestricted. Accepted for v1 (decision 2026-12-14): registering servers is admin-only. Robust fix if
+  needed: mcp-leexi-service denies on an absent header and the gateway sends an explicit `all` marker.
 - Existing `mcp_…` tokens with filter `none` keep reading all calls. Audit them once with
   `SELECT id, name, created_by FROM scope_tokens WHERE leexi_filter_mode = 'none'` on the gateway DB, then
   revoke or edit them. Out of scope for the code. (Table name from `db.ScopeToken`: verify `TableName()`.)
@@ -402,3 +406,27 @@ Where: `internal/api/oauth2_handlers.go`, new `internal/api/oauth2_secret_owner_
 Contract: no new endpoint; the secret field becomes absent/empty for non-creators.
 Done when: `TestOAuth2SecretOwnerOnly` covers list, get, update and revoke for creator and non-creator, and create unchanged.
 How to test: `go test ./internal/api/ -run TestOAuth2SecretOwnerOnly -v`, then `go test ./...`
+
+### TODO 10 — No self-grant through server-authorizations
+Owner: claude          Status: done (sonnet high)
+Depends on: TODO 4 (reuses `isPrintableASCII`)
+Can run in parallel with: none
+Difficulty: D2 — one handler, one guard, auth path
+Touches: auth
+Estimate: S — uncertainty: low
+
+Context: added 2026-12-14 after the whole-branch review (decision: refuse self-grant on every server). A grant resolves to
+Leexi level `all` when the user has no level row (rule 4.1). `POST /api/v1/server-authorizations` had no own-email check, so
+an admin could grant themselves and read every Leexi call, which defeats "never on their own email".
+Goal: `handleCreateServerAuthorization` refuses a grant on the caller's own email, on every server.
+Scope: in — the create handler and its test / out — list and delete of grants (deleting your own grant only lowers access),
+existing grant rows.
+
+Where: `internal/api/server_authorization_handlers.go`, `internal/api/server_authorization_handlers_test.go`.
+Contract: POST returns 400 `{"error":"email must be printable ASCII"}` when the trimmed email has a byte outside 0x21–0x7E,
+and 403 `{"error":"you cannot grant yourself access"}` when `strings.EqualFold(email, caller)`; otherwise unchanged.
+Approach: same order as the level PUT handler: trim, printable-ASCII check, EqualFold against `auth.UserEmailFromContext`.
+
+Done when: `TestServerAuthorizationNoSelfGrant` covers: own email → 403 and no row; own email in other case → 403;
+`own\u0001` → 400; another email → 201. Seen red before the fix.
+How to test: `go test ./internal/api/ -run TestServerAuthorizationNoSelfGrant -v`, then `go test ./...`
