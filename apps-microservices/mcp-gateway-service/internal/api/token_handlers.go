@@ -64,7 +64,7 @@ func (h *Handler) listTokens(w http.ResponseWriter, r *http.Request) {
 
 	resp := make([]TokenResponse, len(tokens))
 	for i, t := range tokens {
-		resp[i] = toTokenResponse(t, h.tokenRepo.DecryptToken(&t))
+		resp[i] = toTokenResponse(t, h.rawTokenFor(r, &t))
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"tokens": resp})
 }
@@ -286,7 +286,7 @@ func (h *Handler) getToken(w http.ResponseWriter, r *http.Request, id string) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not your token"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string) {
@@ -480,7 +480,7 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 func (h *Handler) deleteToken(w http.ResponseWriter, r *http.Request, id string) {
@@ -525,7 +525,7 @@ func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request, id string)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -543,6 +543,19 @@ func (h *Handler) isTokenOwner(r *http.Request, token *db.ScopeToken) bool {
 	}
 	userEmail := auth.UserEmailFromContext(r.Context())
 	return userEmail == token.CreatedBy
+}
+
+// rawTokenFor returns the decrypted token value only to the token's creator
+// (case-insensitive email); everyone else gets "" (the JSON key is omitted).
+// Admins can read and mutate every token row, but handing them the raw value
+// would let an admin capped to Leexi level "self" reuse another admin's wider
+// token. Applied to every response built from a stored token (list, get,
+// update, revoke); the create response is the creator's own and keeps it.
+func (h *Handler) rawTokenFor(r *http.Request, token *db.ScopeToken) string {
+	if !strings.EqualFold(token.CreatedBy, auth.UserEmailFromContext(r.Context())) {
+		return ""
+	}
+	return h.tokenRepo.DecryptToken(token)
 }
 
 // buildServerToolsResponse converts db tool rows into the API response format.
