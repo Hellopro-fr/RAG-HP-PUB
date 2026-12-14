@@ -21,6 +21,8 @@ class QCServiceStep(str, Enum):
     CARACTERISATION_BO = "caracterisation_bo"
     # Extraction marque / référence par produit (étape 16) — terminal, pas de step aval
     FABRICANT_REFERENCE = "fabricant_reference"
+    # Caractérisation produit BO par lots Claude (test) — routing distinct, 3e consumer de QC-caracterisation
+    CARACTERISATION_BATCH_BO = "caracterisation_batch_bo"
 
 
 # Mapping des services vers leurs routing keys
@@ -36,6 +38,7 @@ QC_ROUTING_KEYS = {
     QCServiceStep.EQUIVALENCE_BO: "qc.equivalence_bo.start",
     QCServiceStep.CARACTERISATION_BO: "qc.caracterisation_bo.start",
     QCServiceStep.FABRICANT_REFERENCE: "qc.fabricant_reference.start",
+    QCServiceStep.CARACTERISATION_BATCH_BO: "qc.caracterisation_batch_bo.start",
 }
 
 # Exchange distinct pour la caractérisation prix (indépendante du pipeline QC)
