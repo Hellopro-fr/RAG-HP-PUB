@@ -1,0 +1,152 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"mcp-gateway/internal/auth"
+	"mcp-gateway/internal/db"
+	"mcp-gateway/internal/leexiadmin"
+	"mcp-gateway/internal/scopetoken"
+)
+
+const leexiDenySentinel = "00000000-0000-0000-0000-000000000000"
+
+// fakeAccessLevels implements AccessLevelLookup in memory. err, when set, is
+// returned for every lookup.
+type fakeAccessLevels struct {
+	rows map[string]string // "server_id|email" -> level
+	err  error
+}
+
+func (f *fakeAccessLevels) Level(serverID, email string) (string, bool, error) {
+	if f.err != nil {
+		return "", false, f.err
+	}
+	level, ok := f.rows[serverID+"|"+email]
+	return level, ok, nil
+}
+
+func leexiServerWithTeams(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/admin/users") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"users":[
+			{"uuid":"u-alice","email":"alice@example.com","team_uuid":"t-1"},
+			{"uuid":"u-carol","email":"carol@example.com","team_uuid":"t-1"},
+			{"uuid":"u-dave","email":"dave@example.com"},
+			{"uuid":"u-erin","email":"erin@example.com","team_uuid":"t-2"},
+			{"uuid":"","email":"blank-teammate@example.com","team_uuid":"t-2"},
+			{"uuid":"","email":"nouuid@example.com","team_uuid":"t-3"}
+		]}`))
+	}))
+}
+
+func TestLeexiLevelHeader(t *testing.T) {
+	srv := leexiServerWithTeams(t)
+	defer srv.Close()
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+
+	const serverID = "srv-leexi"
+	row := func(email, level string) *fakeAccessLevels {
+		return &fakeAccessLevels{rows: map[string]string{serverID + "|" + email: level}}
+	}
+	grant := func(email string) *fakeServerAuth {
+		return &fakeServerAuth{grants: map[string]map[string]bool{serverID: {email: true}}}
+	}
+	// A token filter on u-bob: if the email path read it, the header would be "u-bob".
+	bobFilter := &scopetoken.LeexiFilterContext{Mode: "users", AllowedUserUUIDs: []string{"u-bob"}}
+
+	tests := []struct {
+		name      string
+		email     string // "" = no end-user email (scope token, client_credentials)
+		levels    AccessLevelLookup
+		grants    *fakeServerAuth
+		leexiURL  string // "" = srv
+		filter    *scopetoken.LeexiFilterContext
+		wantLevel string // checked through EffectiveLeexiLevel when email != ""
+		want      string // "" = header absent
+	}{
+		{name: "row deny", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelDeny), filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "row self", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelSelf), filter: bobFilter, wantLevel: db.AccessLevelSelf, want: "u-alice"},
+		{name: "row team", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelTeam), filter: bobFilter, wantLevel: db.AccessLevelTeam, want: "u-alice,u-carol"},
+		{name: "row all", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelAll), filter: bobFilter, wantLevel: db.AccessLevelAll, want: ""},
+		{name: "row team, user has no team_uuid", email: "dave@example.com", levels: row("dave@example.com", db.AccessLevelTeam), filter: bobFilter, wantLevel: db.AccessLevelTeam, want: "u-dave"},
+		{name: "row self, no Leexi match", email: "sysadmin@example.com", levels: row("sysadmin@example.com", db.AccessLevelSelf), filter: bobFilter, wantLevel: db.AccessLevelSelf, want: leexiDenySentinel},
+		{name: "row with unknown level", email: "alice@example.com", levels: row("alice@example.com", "bogus"), filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "grant without row", email: "alice@example.com", levels: &fakeAccessLevels{}, grants: grant("alice@example.com"), filter: bobFilter, wantLevel: db.AccessLevelAll, want: ""},
+		{name: "grant + row self", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelSelf), grants: grant("alice@example.com"), filter: bobFilter, wantLevel: db.AccessLevelSelf, want: "u-alice"},
+		{name: "no row, Leexi match", email: "alice@example.com", levels: &fakeAccessLevels{}, filter: bobFilter, wantLevel: db.AccessLevelSelf, want: "u-alice"},
+		{name: "nil lookup, Leexi match", email: "alice@example.com", filter: bobFilter, wantLevel: db.AccessLevelSelf, want: "u-alice"},
+		{name: "admin with no Leexi match and no row", email: "sysadmin@example.com", levels: &fakeAccessLevels{}, filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "level lookup error", email: "alice@example.com", levels: &fakeAccessLevels{err: errors.New("db down")}, grants: grant("alice@example.com"), filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "user with empty uuid, row self", email: "nouuid@example.com", levels: row("nouuid@example.com", db.AccessLevelSelf), filter: bobFilter, wantLevel: db.AccessLevelSelf, want: leexiDenySentinel},
+		{name: "user with empty uuid, row team", email: "nouuid@example.com", levels: row("nouuid@example.com", db.AccessLevelTeam), filter: bobFilter, wantLevel: db.AccessLevelTeam, want: leexiDenySentinel},
+		{name: "user with empty uuid, no row", email: "nouuid@example.com", levels: &fakeAccessLevels{}, filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "row team, empty-uuid teammate dropped", email: "erin@example.com", levels: row("erin@example.com", db.AccessLevelTeam), filter: bobFilter, wantLevel: db.AccessLevelTeam, want: "u-erin"},
+		{name: "row team, Leexi user-list API 500", email: "alice@example.com", levels: row("alice@example.com", db.AccessLevelTeam), leexiURL: failing.URL, filter: bobFilter, wantLevel: db.AccessLevelTeam, want: leexiDenySentinel},
+		{name: "no row, Leexi user-list API 500", email: "alice@example.com", levels: &fakeAccessLevels{}, leexiURL: failing.URL, filter: bobFilter, wantLevel: db.AccessLevelDeny, want: leexiDenySentinel},
+		{name: "no email: token filter users", levels: &fakeAccessLevels{err: errors.New("never read")}, grants: grant("alice@example.com"), filter: bobFilter, want: "u-bob"},
+		// The middleware puts no filter on ctx for mode "none".
+		{name: "no email: no token filter", levels: &fakeAccessLevels{err: errors.New("never read")}, want: ""},
+		{name: "no email: token filter teams", filter: &scopetoken.LeexiFilterContext{Mode: "teams", AllowedTeamUUIDs: []string{"t-1"}}, want: "u-alice,u-carol"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			leexiURL := srv.URL
+			if tc.leexiURL != "" {
+				leexiURL = tc.leexiURL
+			}
+			sg := &ScopedGateway{
+				leexiAdmin: leexiadmin.NewClient(leexiURL, "tok"),
+				gatewayUsers: &fakeUserRepo{rows: map[string]*db.GatewayUser{
+					"sysadmin@example.com": {Email: "sysadmin@example.com", Role: auth.RoleAdmin},
+				}},
+			}
+			if tc.grants != nil {
+				sg.serverAuth = tc.grants
+			}
+			if tc.levels != nil {
+				sg.SetAccessLevels(tc.levels)
+			}
+			ctx := context.Background()
+			if tc.email != "" {
+				ctx = ctxWithEmail(tc.email)
+			}
+			if tc.filter != nil {
+				ctx = context.WithValue(ctx, scopetoken.LeexiFilterContextKey, tc.filter)
+			}
+
+			if tc.email != "" {
+				if got := sg.EffectiveLeexiLevel(ctx, tc.email, serverID); got != tc.wantLevel {
+					t.Errorf("EffectiveLeexiLevel = %q, want %q", got, tc.wantLevel)
+				}
+			}
+
+			backend := &BackendServer{ID: serverID, ToolPrefix: leexiToolPrefix, AuthHeaders: map[string]string{"X-Static-Auth": "secret"}}
+			headers := sg.requestHeadersFor(ctx, backend)
+			got, present := headers[LeexiAllowedParticipantsHeader]
+			if tc.want == "" && present {
+				t.Errorf("header = %q, want absent", got)
+			}
+			if tc.want != "" && got != tc.want {
+				t.Errorf("header = %q, want %q", got, tc.want)
+			}
+			if headers["X-Static-Auth"] != "secret" {
+				t.Errorf("static auth header lost: %v", headers)
+			}
+		})
+	}
+}

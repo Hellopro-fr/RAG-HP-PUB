@@ -401,6 +401,8 @@ func registerRESTAndOAuthServer(
 	apiHandler.SetServerAuthorizationRepo(serverAuthRepo)
 	gw.SetServerAuthorizer(serverAuthRepo)
 	log.Println("[main] server_authorizations wired into Gateway for full-access bypass")
+	gw.SetAccessLevels(repository.NewServerAccessLevelRepo(dbs.database))
+	log.Println("[main] server_access_levels wired into Gateway for the Leexi level header")
 
 	// Service-level gate on Neo4j template instances: only gateway admins and
 	// holders of a server_authorizations grant on the instance may see or call

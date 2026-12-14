@@ -145,6 +145,9 @@ type ScopedGateway struct {
 	// that are neither gateway admins nor holders of a server_authorizations
 	// grant on that instance. nil allows everything.
 	neo4jAccess *Neo4jAccess
+	// accessLevels (optional) holds per-user server_access_levels rows read
+	// by EffectiveLeexiLevel. nil = no row for anybody.
+	accessLevels AccessLevelLookup
 }
 
 // NewScopedGateway creates a handler that only exposes tools/resources/prompts
@@ -166,6 +169,7 @@ func NewScopedGateway(gw *Gateway, allowedServerIDs map[string]bool, allowedTool
 		serverAuth:    gw.serverAuth,
 		zohoCatalog:   gw.zohoCatalog,
 		neo4jAccess:   gw.neo4jAccess,
+		accessLevels:  gw.accessLevels,
 	}
 }
 
@@ -616,6 +620,14 @@ func (sg *ScopedGateway) requestHeadersFor(ctx context.Context, backend *Backend
 	// also applies under a server-level full-access grant.
 	injectAgentIdentity(ctx, headers, backend)
 
+	// Leexi decides before Step 0: with an end-user email the header comes
+	// from the effective level (a level row beats a grant), without one from
+	// the token filter. Step 0 never applies to Leexi.
+	if backend.ToolPrefix == leexiToolPrefix {
+		sg.injectLeexiHeader(ctx, headers, backend.ID)
+		return headers
+	}
+
 	// Step 0 — server-level full-access grant. When the end-user is granted
 	// unfiltered access on this specific server, skip every filter header
 	// and let the backend treat the call as unrestricted. Per-server (matched
@@ -648,8 +660,6 @@ func (sg *ScopedGateway) requestHeadersFor(ctx context.Context, backend *Backend
 		sg.injectZohoHeader(ctx, headers, backend)
 	} else {
 		switch backend.ToolPrefix {
-		case leexiToolPrefix:
-			sg.injectLeexiHeader(ctx, headers)
 		case ringoverToolPrefix:
 			sg.injectRingoverHeader(ctx, headers)
 		case bddToolPrefix:
@@ -724,76 +734,13 @@ func (sg *ScopedGateway) zohoGranted(ctx context.Context, zohoBackends []*Backen
 	return false
 }
 
-// injectLeexiHeader resolves the active Leexi filter and writes the
-// X-Leexi-Allowed-Participants header. Mutates the headers map in place.
-//
-// Resolution order:
-//  1. Auto-self override — when the request carries an end-user email and
-//     that email maps to a Leexi user, the request is locked to that user
-//     regardless of the admin-configured filter (per-backend independent).
-//  2. Admin-configured filter — used when no email is on context (typically
-//     a client_credentials grant) OR when the end-user is a gateway admin
-//     without a Leexi account.
-//  3. Otherwise (email present, no Leexi match, not a gateway admin) —
-//     deny-sentinel so the downstream service rejects every call.
-func (sg *ScopedGateway) injectLeexiHeader(ctx context.Context, headers map[string]string) {
-	// Step 1 — auto-self override (per-backend independent).
-	if uuid, denied := sg.tryAutoSelfLeexi(ctx); uuid != "" {
-		headers[LeexiAllowedParticipantsHeader] = uuid
-		return
-	} else if denied {
-		log.Printf("[scoped] leexi auto-self denied: end-user has no Leexi match and is not a gateway admin")
-		headers[LeexiAllowedParticipantsHeader] = "00000000-0000-0000-0000-000000000000"
-		return
-	}
-
-	// Step 2 — admin-configured filter (existing path; reached when no email
-	// in context OR end-user is a gateway admin without a Leexi account).
-	filter, ok := scopetoken.LeexiFilterFromContext(ctx)
-	if !ok || filter == nil {
-		return
-	}
-	participants := sg.resolveLeexiParticipants(ctx, filter)
-	if len(participants) == 0 {
-		log.Printf("[scoped] leexi filter mode=%q resolved to empty allow-list — sending deny sentinel", filter.Mode)
-		headers[LeexiAllowedParticipantsHeader] = "00000000-0000-0000-0000-000000000000"
-		return
-	}
-	headers[LeexiAllowedParticipantsHeader] = strings.Join(participants, ",")
-}
-
-// tryAutoSelfLeexi runs the auto-self override for the Leexi backend. Return
-// values:
-//   - (uuid, false) — override succeeded, caller should inject the UUID.
-//   - ("", true)    — email present, no Leexi match, end-user is not a
-//     gateway admin → caller should inject deny-sentinel.
-//   - ("", false)   — no email OR end-user is a gateway admin → caller should
-//     fall through to the admin-configured filter.
-func (sg *ScopedGateway) tryAutoSelfLeexi(ctx context.Context) (string, bool) {
-	email, ok := scopetoken.EndUserEmailFromContext(ctx)
-	if !ok {
-		return "", false
-	}
-	if sg.leexiAdmin == nil || !sg.leexiAdmin.Enabled() {
-		return "", false
-	}
-	user, err := sg.leexiAdmin.FindUserByEmail(ctx, email)
-	if err == nil {
-		return user.UUID, false
-	}
-	if sg.isGatewayAdmin(email) {
-		return "", false
-	}
-	return "", true
-}
-
 // isGatewayAdmin returns true when the email belongs to a gateway_users row
 // with Role=admin. Returns false when the repo isn't configured, the row is
 // missing, or the role is anything else.
 //
 // Note the asymmetry with the access gate: here false means "not an admin, so
 // fall through to the admin-configured filter" — permissive by design for the
-// Leexi/Ringover auto-self override. GateAllowsEmail treats the same
+// Ringover auto-self override. GateAllowsEmail treats the same
 // uncertainty as a denial. Both share gatewayUserRole; only the reading of a
 // failed lookup differs.
 func (sg *ScopedGateway) isGatewayAdmin(email string) bool {
@@ -801,10 +748,11 @@ func (sg *ScopedGateway) isGatewayAdmin(email string) bool {
 	return ok && role == auth.RoleAdmin
 }
 
-// injectRingoverHeader is the Ringover-side mirror of injectLeexiHeader:
-// auto-self override first, admin-configured filter second, deny-sentinel
-// for non-admin end-users without a Ringover match. See injectLeexiHeader
-// for the full resolution-order rationale.
+// injectRingoverHeader resolves the Ringover allow-list: auto-self override
+// first (an end-user email that maps to a Ringover user locks the request to
+// that user), admin-configured filter second (no email, or a gateway admin
+// without a Ringover account), deny-sentinel for non-admin end-users without
+// a Ringover match.
 func (sg *ScopedGateway) injectRingoverHeader(ctx context.Context, headers map[string]string) {
 	// Step 1 — auto-self override (per-backend independent).
 	if id, denied := sg.tryAutoSelfRingover(ctx); id != "" {
@@ -834,7 +782,11 @@ func (sg *ScopedGateway) injectRingoverHeader(ctx context.Context, headers map[s
 	headers[RingoverAllowedUserIDsHeader] = strings.Join(parts, ",")
 }
 
-// tryAutoSelfRingover mirrors tryAutoSelfLeexi for the Ringover backend.
+// tryAutoSelfRingover runs the auto-self override for the Ringover backend:
+//   - (id, false) — override succeeded, inject the user id.
+//   - ("", true)  — email present, no Ringover match, not a gateway admin →
+//     inject the deny-sentinel.
+//   - ("", false) — no email OR gateway admin → admin-configured filter.
 func (sg *ScopedGateway) tryAutoSelfRingover(ctx context.Context) (string, bool) {
 	email, ok := scopetoken.EndUserEmailFromContext(ctx)
 	if !ok {

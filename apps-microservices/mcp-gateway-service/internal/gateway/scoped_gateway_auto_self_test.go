@@ -68,7 +68,7 @@ func TestInjectLeexiHeader_AutoSelfOverridesUsersMode(t *testing.T) {
 		AllowedUserUUIDs: []string{"u-bob", "u-charlie"},
 	})
 	headers := map[string]string{}
-	sg.injectLeexiHeader(ctx, headers)
+	sg.injectLeexiHeader(ctx, headers, "srv-leexi")
 	if got := headers[LeexiAllowedParticipantsHeader]; got != "u-alice" {
 		t.Fatalf("expected u-alice, got %q", got)
 	}
@@ -89,15 +89,17 @@ func TestInjectLeexiHeader_NonAdminEmailMissingDeniesAll(t *testing.T) {
 		AllowedUserUUIDs: []string{"u-bob"},
 	})
 	headers := map[string]string{}
-	sg.injectLeexiHeader(ctx, headers)
+	sg.injectLeexiHeader(ctx, headers, "srv-leexi")
 	if got := headers[LeexiAllowedParticipantsHeader]; got != "00000000-0000-0000-0000-000000000000" {
 		t.Fatalf("expected deny-sentinel, got %q", got)
 	}
 }
 
-// 3. JWT email present, no Leexi match, end-user IS a gateway admin → fall
-// back to admin-configured filter (mode=users yields the admin's list).
-func TestInjectLeexiHeader_AdminEmailMissingFallsBackToConfig(t *testing.T) {
+// 3. JWT email present, no Leexi match, end-user IS a gateway admin → deny.
+// The admin no longer falls back to the admin-configured filter (spec F2 4.2:
+// with an email the header comes only from the effective level, and an admin
+// with no Leexi account and no level row has level deny).
+func TestInjectLeexiHeader_AdminEmailMissingDeniesAll(t *testing.T) {
 	srv := leexiServerWithAlice(t)
 	defer srv.Close()
 
@@ -113,9 +115,9 @@ func TestInjectLeexiHeader_AdminEmailMissingFallsBackToConfig(t *testing.T) {
 		AllowedUserUUIDs: []string{"u-bob", "u-charlie"},
 	})
 	headers := map[string]string{}
-	sg.injectLeexiHeader(ctx, headers)
-	if got := headers[LeexiAllowedParticipantsHeader]; got != "u-bob,u-charlie" {
-		t.Fatalf("expected admin's list, got %q", got)
+	sg.injectLeexiHeader(ctx, headers, "srv-leexi")
+	if got := headers[LeexiAllowedParticipantsHeader]; got != "00000000-0000-0000-0000-000000000000" {
+		t.Fatalf("expected deny-sentinel, got %q", got)
 	}
 }
 
@@ -128,7 +130,7 @@ func TestInjectLeexiHeader_NoEmailFallsThroughToConfig(t *testing.T) {
 		AllowedUserUUIDs: []string{"u-bob"},
 	})
 	headers := map[string]string{}
-	sg.injectLeexiHeader(ctx, headers)
+	sg.injectLeexiHeader(ctx, headers, "srv-leexi")
 	if got := headers[LeexiAllowedParticipantsHeader]; got != "u-bob" {
 		t.Fatalf("expected u-bob (admin-configured), got %q", got)
 	}
@@ -173,7 +175,7 @@ func TestPerBackendIndependence_LeexiOverrideRingoverDeny(t *testing.T) {
 	ctx = context.WithValue(ctx, scopetoken.RingoverFilterContextKey, &scopetoken.RingoverFilterContext{Mode: "none"})
 
 	leexiHeaders := map[string]string{}
-	sg.injectLeexiHeader(ctx, leexiHeaders)
+	sg.injectLeexiHeader(ctx, leexiHeaders, "srv-leexi")
 	if got := leexiHeaders[LeexiAllowedParticipantsHeader]; got != "u-alice" {
 		t.Fatalf("Leexi: expected u-alice, got %q", got)
 	}
