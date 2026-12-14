@@ -56,6 +56,16 @@ func (h *Handler) handleCreateServerAuthorization(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "server_id and email are required"})
 		return
 	}
+	// A grant with no level row resolves to Leexi level "all": no self-grant.
+	// Same checks and order as the level PUT handler (printable ASCII first).
+	if !isPrintableASCII(req.Email) {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: errNonASCIIEmail})
+		return
+	}
+	if strings.EqualFold(req.Email, auth.UserEmailFromContext(r.Context())) {
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: "you cannot grant yourself access"})
+		return
+	}
 
 	// Validate the server exists so the admin can't create dangling grants.
 	if _, err := h.repo.GetByID(req.ServerID); err != nil {
