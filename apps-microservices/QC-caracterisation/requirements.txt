@@ -9,3 +9,4 @@ googleapis-common-protos
 google-genai
 tenacity
 openai
+anthropic==0.116.0

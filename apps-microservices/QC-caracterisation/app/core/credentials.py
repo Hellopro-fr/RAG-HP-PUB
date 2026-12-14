@@ -22,6 +22,25 @@ class Settings(BaseSettings):
     # API HelloPro
     HP_TOKEN: str
 
+    # LLM - Claude : caractérisation produit BO par lots (Message Batches), phase de test.
+    # Le 3e consumer (file qc_caracterisation_batch_bo_queue) ne démarre que si
+    # CLAUDE_BATCH_ENABLED est vrai ET ANTHROPIC_API_KEY renseignée (main.py).
+    CLAUDE_BATCH_ENABLED: bool = True
+    ANTHROPIC_API_KEY: str = ""
+    CLAUDE_BATCH_MODEL: str = "claude-haiku-5-5"
+    CLAUDE_BATCH_EFFORT: str = "medium"
+    CLAUDE_BATCH_MAX_TOKENS: int = 24000
+    CLAUDE_BATCH_MIN_REQUESTS: int = 50  # test : 50 (500 ensuite)
+    CLAUDE_BATCH_MAX_REQUESTS: int = 100  # test : 100 (1000 ensuite)
+    CLAUDE_BATCH_MAX_IN_FLIGHT: int = 10  # lots en cours chez Anthropic, tous pods confondus (+1 possible par pod)
+    CLAUDE_BATCH_IDLE_SECONDS: float = 120.0  # fichier ouvert envoyé après ce délai sans ajout
+    CLAUDE_BATCH_POLL_SECONDS: float = 60.0  # délai entre deux vérifications d'un lot (file de suivi)
+    CLAUDE_BATCH_CACHE_TTL: str = ""  # "" = pas de cache ; "5m" ou "1h"
+    # Catégories confiées d'avance à un pod (messages non acquittés) : au moins
+    # 2 x MIN_REQUESTS / 10 (10 produits par catégorie au tirage test), pour remplir un fichier
+    # pendant qu'un autre attend sa place. 100 avec 500 / 1000.
+    CLAUDE_BATCH_PREFETCH: int = 10
+
     class Config:
         env_file = ".env"
         case_sensitive = True
