@@ -68,7 +68,12 @@ func (sg *ScopedGateway) injectLeexiHeader(ctx context.Context, headers map[stri
 	if !ok || filter == nil {
 		return
 	}
-	participants := sg.resolveLeexiParticipants(ctx, filter)
+	participants := make([]string, 0)
+	for _, p := range sg.resolveLeexiParticipants(ctx, filter) {
+		if p != "" { // an empty header value means "unrestricted" downstream
+			participants = append(participants, p)
+		}
+	}
 	if len(participants) == 0 {
 		log.Printf("[scoped] leexi filter mode=%q resolved to empty allow-list — sending deny sentinel", filter.Mode)
 		headers[LeexiAllowedParticipantsHeader] = leexiDenyAll

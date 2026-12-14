@@ -150,3 +150,33 @@ func TestLeexiLevelHeader(t *testing.T) {
 		})
 	}
 }
+
+// Token path (no end-user email): an empty participant UUID must never reach
+// the header, because an empty value reads as "unrestricted" downstream.
+func TestLeexiTokenPathDropsEmpty(t *testing.T) {
+	srv := leexiServerWithTeams(t)
+	defer srv.Close()
+	sg := &ScopedGateway{leexiAdmin: leexiadmin.NewClient(srv.URL, "tok")}
+
+	tests := []struct {
+		name   string
+		filter *scopetoken.LeexiFilterContext
+		want   string
+	}{
+		{"users with only an empty uuid", &scopetoken.LeexiFilterContext{Mode: "users", AllowedUserUUIDs: []string{""}}, leexiDenySentinel},
+		{"creator with only an empty uuid", &scopetoken.LeexiFilterContext{Mode: "creator", AllowedUserUUIDs: []string{""}}, leexiDenySentinel},
+		{"users with an empty and a real uuid", &scopetoken.LeexiFilterContext{Mode: "users", AllowedUserUUIDs: []string{"", "u-1"}}, "u-1"},
+		{"teams whose members all have an empty uuid", &scopetoken.LeexiFilterContext{Mode: "teams", AllowedTeamUUIDs: []string{"t-3"}}, leexiDenySentinel},
+		{"teams with one empty and one real member", &scopetoken.LeexiFilterContext{Mode: "teams", AllowedTeamUUIDs: []string{"t-2"}}, "u-erin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.WithValue(context.Background(), scopetoken.LeexiFilterContextKey, tt.filter)
+			headers := map[string]string{}
+			sg.injectLeexiHeader(ctx, headers, "srv-leexi")
+			if got := headers[LeexiAllowedParticipantsHeader]; got != tt.want {
+				t.Fatalf("header = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
