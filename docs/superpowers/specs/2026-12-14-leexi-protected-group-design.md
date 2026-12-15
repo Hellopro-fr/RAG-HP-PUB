@@ -40,7 +40,7 @@ When the protection is active, a call is decided in this order:
 4. `owner` unreadable (the hidden owner may be a Boss), or `speakers` present but unreadable (null included), or a speaker whose `is_user` is not `false` and who matches no participant (owner or `participating_users`) by uuid or by email → refused, because an unknown staff member speaks. A speaker with `is_user: false` is external and is ignored. Known limits: a Boss whom Leexi marks as external, or who speaks but appears in none of the three fields, is not detected.
 5. Otherwise → visible.
 
-UUIDs and emails are compared case-insensitively; an empty value never matches.
+UUIDs and emails are compared case-insensitively; an empty value never matches. In the gateway, a requester email with a character outside printable ASCII matches neither a group member nor a Leexi user (lower-casing turns some letters into ASCII ones).
 
 The requester is:
 
@@ -348,7 +348,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 8 and F2
 
 ### TODO 9 — Gateway: four fixes found by the reviews
-Owner: claude          Status: todo
+Owner: claude          Status: done (opus high)
 Depends on: TODO 2, TODO 3
 Can run in parallel with: TODO 6, TODO 8
 Difficulty: D3 — authentication, small changes
@@ -376,3 +376,30 @@ Checklist before commit:
 - [ ] `go test ./...`, `go vet ./...` clean, changed files gofmt-clean
 - [ ] No email in the new log line
 - [ ] One commit per fix, each referencing F3 TODO 9
+
+### TODO 10 — Gateway: F2 refuses look-alike emails
+Owner: claude          Status: todo
+Depends on: TODO 9
+Can run in parallel with: TODO 8
+Difficulty: D2 — access control, two small guards
+Touches: auth, personal-data
+Estimate: S — uncertainty: low
+
+Context: found in the TODO 9 review. The F2 level lookup and the server grants compare emails in SQL, and MySQL folds accents, so an account `ädmin@` gets the level or grant of `admin@`. The grant endpoint also lets an admin logged in as `ädmin@` grant access to `admin@`, which is then their own.
+Goal: an email outside printable ASCII never matches another person's level, grant or Leexi user.
+Scope: in — the two guards below / out — other servers' rules, existing rows, account creation.
+
+Where: under `apps-microservices/mcp-gateway-service/internal`: `gateway/leexi_level.go`, `api/server_authorization_handlers.go`, their tests.
+Contract:
+- `EffectiveLeexiLevel`: an email that does not match `asciiEmailRe` → level `deny`, before any lookup.
+- Grant add and remove: 403 when the caller's session email is empty or not printable ASCII, the same check as on access levels.
+Approach: reuse `asciiEmailRe` and `isPrintableASCII`.
+Config / env: none.
+
+Done when: tests cover: an accented email and U+0130 at each level and with a grant → deny; a normal email unchanged; accented and empty caller on grant add and remove → 403, no row written.
+How to test: `go test ./...` in `mcp-gateway-service`.
+
+Checklist before commit:
+- [ ] Tests first
+- [ ] `go test ./...`, `go vet ./...` clean, changed files gofmt-clean
+- [ ] Commit references F3 TODO 10
