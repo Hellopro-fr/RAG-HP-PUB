@@ -1092,6 +1092,33 @@ class CrawlerManager:
         job_info["terminal_webhook_request_id"] = rid
         return rid
 
+    async def _persist_terminal_webhook_request_id(self, crawl_id: str, job_info: dict) -> str:
+        """Stable terminal request_id, persisted WITHOUT rewriting the caller's copy.
+
+        job_info is an in-memory copy that can predate a stash_crawl / archive_crawl write
+        (stashed_at, run_archive, run_archive_pending): writing it back with set_json would
+        erase those keys. So: re-read crawl_job:{crawl_id}, take its terminal_webhook_request_id
+        (else the copy's, else a new uuid), put it in job_info for the caller, and write back
+        the FRESH blob with that one key only. Blob absent => no write (never recreated).
+        A read failure => WARN and the former behaviour minus the write; the webhook still goes.
+        (Pattern: _record_downloaded_at in app/router/crawler.py.)
+        """
+        job_key = f"{CRAWL_JOB_PREFIX}{crawl_id}"
+        try:
+            fresh = await cache_service.get_json(job_key)
+        except Exception as e:
+            logger.warning(f"Could not re-read '{crawl_id}' before persisting "
+                           f"terminal_webhook_request_id; sending without persisting: {e}")
+            return self._get_or_create_terminal_webhook_request_id(job_info)
+        rid = ((fresh or {}).get("terminal_webhook_request_id")
+               or job_info.get("terminal_webhook_request_id")
+               or str(uuid.uuid4()))
+        job_info["terminal_webhook_request_id"] = rid
+        if fresh is not None:
+            fresh["terminal_webhook_request_id"] = rid
+            await cache_service.set_json(job_key, fresh)
+        return rid
+
     async def _send_webhook_once(self, url: str, params: dict, crawl_id: str,
                                   webhook_type: str, timeout: float = 5.0) -> bool:
         """Single-attempt webhook send with a custom timeout.
@@ -1264,8 +1291,7 @@ class CrawlerManager:
         # / pending-callbacks replays reuse it and PHP dedupes the duplicate delivery.
         # We own this key for terminal webhooks: the _callback_payload.json from the TS
         # crawler carries no request_id, and this assignment is intentionally authoritative.
-        params["request_id"] = self._get_or_create_terminal_webhook_request_id(job_info)
-        await cache_service.set_json(f"{CRAWL_JOB_PREFIX}{crawl_id}", job_info)
+        params["request_id"] = await self._persist_terminal_webhook_request_id(crawl_id, job_info)
 
         # A780 (D3) : run du lancement, pour le BO ; absent si le blob n'en porte pas (antérieur à A780).
         if job_info.get("run_id"):
@@ -1369,8 +1395,7 @@ class CrawlerManager:
 
         # PW-A: same shared request_id as the success webhook (a force-finish stop after a
         # natural success must dedupe against it on the PHP side); persist for replays.
-        params["request_id"] = self._get_or_create_terminal_webhook_request_id(job_info)
-        await cache_service.set_json(f"{CRAWL_JOB_PREFIX}{crawl_id}", job_info)
+        params["request_id"] = await self._persist_terminal_webhook_request_id(crawl_id, job_info)
 
         if shutdown:
             # Bounded shutdown path: 5s timeout, single attempt. If delivery fails,

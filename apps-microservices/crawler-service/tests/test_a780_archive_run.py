@@ -417,8 +417,9 @@ def _stash_manager(monkeypatch, tmp_path, job, swallow_final_set=False):
     monkeypatch.setattr(settings, "STASH_SHARED_PATH", str(stash_dir))
     archives = _archives(monkeypatch, tmp_path)
     monkeypatch.setattr(crawler_manager, "_LockHeartbeat", _NoHeartbeat)
+    cache = MagicMock()
+    monkeypatch.setattr(crawler_manager, "cache_service", cache)
     store = _redis_store(job)
-    cache = crawler_manager.cache_service
     real_set = cache.set_json.side_effect
 
     async def _set(key, value, *args, **kwargs):

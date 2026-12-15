@@ -1640,20 +1640,22 @@ class TestTerminalWebhookRequestId:
         import inspect
         from app.core import crawler_manager as cm
         src = inspect.getsource(cm.CrawlerManager._send_success_webhook)
-        assert "_get_or_create_terminal_webhook_request_id" in src, \
-            "_send_success_webhook must obtain the shared terminal request_id"
+        assert "_persist_terminal_webhook_request_id" in src, \
+            "_send_success_webhook must obtain and persist the shared terminal request_id"
         assert 'params["request_id"]' in src, \
             "_send_success_webhook must add request_id to params"
-        assert "set_json" in src, \
-            "_send_success_webhook must persist job_info to Redis before sending"
+        helper = inspect.getsource(cm.CrawlerManager._persist_terminal_webhook_request_id)
+        assert "get_json" in helper and "set_json" in helper, \
+            "the helper must re-read then persist the request_id to Redis before sending"
 
     def test_stop_webhook_source_wires_request_id_and_persist(self):
         import inspect
         from app.core import crawler_manager as cm
         src = inspect.getsource(cm.CrawlerManager._send_stop_webhook)
-        assert "_get_or_create_terminal_webhook_request_id" in src, \
-            "_send_stop_webhook must obtain the shared terminal request_id"
+        assert "_persist_terminal_webhook_request_id" in src, \
+            "_send_stop_webhook must obtain and persist the shared terminal request_id"
         assert 'params["request_id"]' in src, \
             "_send_stop_webhook must add request_id to params"
-        assert "set_json" in src, \
-            "_send_stop_webhook must persist job_info to Redis before sending"
+        helper = inspect.getsource(cm.CrawlerManager._persist_terminal_webhook_request_id)
+        assert "get_json" in helper and "set_json" in helper, \
+            "the helper must re-read then persist the request_id to Redis before sending"
