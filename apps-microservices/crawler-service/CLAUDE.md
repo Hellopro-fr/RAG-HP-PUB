@@ -1423,6 +1423,22 @@ fetched cannot be in the current live dataset), so there is no data hazard today
 whoever writes the BO-side consumer of `collapsed_seen_base.jsonl` must not reuse the same
 word for both meanings.
 
+## HTML by run (`/html`, A780)
+
+Three routes serve page HTML to the BO. All three require `X-API-Key` (`dependencies=[Depends(verify_api_key)]`: same key as `/admin/*`, open when `API_KEY` is unset, `app/core/auth.py`).
+
+| Route | 200 body |
+|---|---|
+| `GET /html/{crawl_id}?url=` | `{"url", "content"}`, current run only (unchanged) |
+| `POST /html/{crawl_id}/{run_id}`, body `{"urls": [...]}` | `{"crawl_id","run_id","pages":[{"url","etat","code","html"}]}`: one entry per URL sent, in order; `etat` = `present` (`code` null) or `introuvable` (`code` = `url_absente`, `html` null) |
+| `GET /html/{crawl_id}/{run_id}/manifeste` | `{"crawl_id","run_id","pages":[{"url","cle","sha256","taille"}]}`: `cle` = `_normalize_url_key(url)`, `sha256` and `taille` over `content.encode("utf-8")` (bytes), sorted by `cle` |
+
+**Errors**, body `{"detail": {"error_code": <code>}}`: 404 `crawl_inconnu`, `run_inconnu`, `donnees_introuvables`, `url_absente` (GET only); 409 `extraction_en_cours` (any 409 under `/html`: extraction or unstash lock held, retry); 401 bad or missing key. The 502/503/504 of the GCS path pass through unchanged.
+
+**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts older than 24 h are swept. Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS answers 502, not `run_inconnu` (kept for a run the Redis blob does not know): the daemon writes the same `.error` for missing and failed downloads.
+
+**Served record**: `html_index.json` first, else the dataset scan (first file in `os.listdir` order). POST and the manifest use the same rule, so a page's `sha256` is the hash of the HTML POST returns. `get_single_url_html()` keeps its `None` contract; `read_current_url_html()` raises `HtmlLookupError(code)`. Tests: `tests/test_a780_html_run.py`.
+
 ## Conventions
 
 - Nginx handles path stripping; routers have no prefix. Crawler spawned as child process by `crawler_manager`.

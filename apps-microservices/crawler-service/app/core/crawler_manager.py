@@ -58,6 +58,22 @@ GLOBAL_CAP_RETRY_AFTER_S = 15
 _REDIS_RETRY_ATTEMPTS = 2  # 2 retries = 3 total attempts
 _REDIS_RETRY_BACKOFF_MS = 50
 
+# A780 (E1/E3/E4) : lecture du HTML par run. Forme du run_id = D3 (YYYYMMDDTHHMMSSZ-<8 hex>) ;
+# elle borne aussi les noms du tar et du cache (aucun « / » possible).
+HTML_RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-fA-F]{8}$")
+# Sous DOWNLOAD_RESULTS_PATH, jamais sous CRAWLER_STORAGE_PATH (tout dossier y est pris pour un crawl).
+HTML_RUN_CACHE_DIRNAME = "html_runs"
+HTML_RUN_CACHE_TTL_SECONDS = 24 * 3600
+
+
+class HtmlLookupError(Exception):
+    """A780 E3 : lecture /html terminée sans contenu, avec son code
+    (crawl_inconnu, run_inconnu, donnees_introuvables, url_absente)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
 # Replica identity for ownership-safe Redis locks. Generated once per process.
 # Used by stash/unstash to avoid clobbering a new acquirer's lock after TTL expiry.
 import socket as _socket
@@ -1967,6 +1983,25 @@ class CrawlerManager:
     async def get_single_url_html(self, job_info: dict, url: str) -> Optional[str]:
         """Return one URL's HTML from a crawl (hot local / stashed / archived).
         None if the URL is absent from the crawl's dataset.
+        A780 : contrat None conservé (tests/test_html_endpoint.py) ; les codes
+        d'erreur E3 sont rendus par read_current_url_html()."""
+        try:
+            return await self.read_current_url_html(job_info, url)
+        except HtmlLookupError:
+            return None
+
+    async def read_current_url_html(self, job_info: dict, url: str) -> str:
+        """A780 E3 : HTML d'une URL du run COURANT ; tout échec lève
+        HtmlLookupError(crawl_inconnu | donnees_introuvables | url_absente)."""
+        dataset_dir = await self.ensure_current_dataset_dir(job_info)
+        content = self._lookup_url_in_dataset(dataset_dir, url)
+        if content is None:
+            raise HtmlLookupError("url_absente")
+        return content
+
+    async def ensure_current_dataset_dir(self, job_info: dict) -> str:
+        """Dossier du dataset du run COURANT d'un crawl (A780 : tête de l'ancien
+        get_single_url_html) ; lève HtmlLookupError(crawl_inconnu | donnees_introuvables).
 
         Cold-tier path so PHP (no GCS access) can fetch HTML over REST:
         - stashed crawl  -> inline unstash (mirrors get_results_archive's stashed_at branch)
@@ -1982,7 +2017,7 @@ class CrawlerManager:
             await self.unstash_crawl(job_info)
             job_info = await cache_service.get_json(f"{CRAWL_JOB_PREFIX}{crawl_id}")
             if job_info is None:
-                return None
+                raise HtmlLookupError("crawl_inconnu")
 
         dataset_dir = self._dataset_dir_for_job(job_info)
 
@@ -2059,8 +2094,12 @@ class CrawlerManager:
                 await self._release_ownership_lock(unstash_lock_key, lock_value)
 
         if not dataset_dir or not os.path.isdir(dataset_dir):
-            return None
+            raise HtmlLookupError("donnees_introuvables")
+        return dataset_dir
 
+    def _lookup_url_in_dataset(self, dataset_dir: str, url: str) -> Optional[str]:
+        """Recherche d'une URL dans un dossier de dataset (index puis balayage) ;
+        None si absente. Corps de l'ancien get_single_url_html, inchangé."""
         target = self._normalize_url_key(url)
 
         # Prefer the html_index.json the crawler now writes (Task 2); fall back to scan.
@@ -2087,6 +2126,206 @@ class CrawlerManager:
             except Exception:
                 continue
         return None
+
+    # --- A780 : HTML par run (POST /html/{crawl_id}/{run_id}, manifeste) ----------------
+
+    def _html_run_cache_dir(self, crawl_id: str, run_id: str) -> str:
+        return os.path.join(settings.DOWNLOAD_RESULTS_PATH, HTML_RUN_CACHE_DIRNAME,
+                            f"{crawl_id}__run__{run_id}")
+
+    def _sweep_html_run_cache(self, keep: str) -> None:
+        """Retire les runs extraits plus vieux que HTML_RUN_CACHE_TTL_SECONDS (au mieux :
+        une erreur de disque n'interrompt pas la lecture)."""
+        base = os.path.join(settings.DOWNLOAD_RESULTS_PATH, HTML_RUN_CACHE_DIRNAME)
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return
+        now = time.time()
+        for name in names:
+            path = os.path.join(base, name)
+            if path == keep or not os.path.isdir(path):
+                continue
+            try:
+                if now - os.path.getmtime(path) > HTML_RUN_CACHE_TTL_SECONDS:
+                    shutil.rmtree(path, ignore_errors=True)
+            except OSError:
+                continue
+
+    async def _extract_run_tar(self, archive_tar: str, cache_dir: str, run_id: str) -> None:
+        """Extrait le tar d'un run dans cache_dir.partial puis renomme (jamais un dossier
+        à moitié extrait servi) ; même pré-vol disque que la voie archived de GET."""
+        try:
+            tar_size = os.path.getsize(archive_tar)
+            required_bytes = max(int(tar_size * 2), 500 * 1024 * 1024)
+            disk = self._get_archives_disk_state(settings.DOWNLOAD_RESULTS_PATH)
+            if disk.get("free_bytes") is not None and disk["free_bytes"] < required_bytes:
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "error_code": "INSUFFICIENT_DISK_SPACE",
+                        "required_bytes": required_bytes,
+                        "available_bytes": disk["free_bytes"],
+                    },
+                )
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.warning(f"Disk pre-flight skipped for /html run '{cache_dir}': {e}")
+        partial = cache_dir + ".partial"
+
+        def _extract():
+            shutil.rmtree(partial, ignore_errors=True)
+            os.makedirs(partial, exist_ok=True)
+            with tarfile.open(archive_tar, 'r:gz') as tar:
+                tar.extractall(path=partial, filter="data")
+            with open(os.path.join(partial, ".complete"), "w", encoding="utf-8") as f:
+                f.write(run_id)
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            os.rename(partial, cache_dir)
+
+        try:
+            await anyio.to_thread.run_sync(_extract)
+        except Exception as e:
+            logger.error(f"Extract failed for /html run '{cache_dir}': {e}", exc_info=True)
+            shutil.rmtree(partial, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"error_code": "EXTRACT_FAILED", "exception": str(e)},
+            )
+
+    async def resolve_run_dataset_dir(self, job_info: dict, run_id: str) -> str:
+        """Dossier du dataset d'UN run (A780 E1/E4).
+        Run courant (job_info["run_id"]) : ensure_current_dataset_dir().
+        Autre run : son tar immuable {crawl_id}__run__{run_id}.tar.gz (D2), lu par
+        retrieve_run_archive() (tâche 6 : copie locale de ARCHIVES_SHARED_PATH d'abord,
+        sinon GCS par le démon, retiré après usage), extrait UNE fois sous
+        DOWNLOAD_RESULTS_PATH/html_runs/ (marqueur .complete).
+        Lève HtmlLookupError(run_inconnu | donnees_introuvables | crawl_inconnu) ;
+        run_inconnu = run inconnu du blob Redis seulement (forme, ou postérieur au courant) ;
+        409 si un autre appelant extrait ; 502/503/504 comme la voie GCS existante
+        (un tar absent de GCS rend 502 : le démon ne distingue pas absent et échec)."""
+        crawl_id = job_info["crawl_id"]
+        if not run_id or not HTML_RUN_ID_RE.match(run_id):
+            raise HtmlLookupError("run_inconnu")
+        current = job_info.get("run_id")
+        if current and run_id == current:
+            return await self.ensure_current_dataset_dir(job_info)
+        if current and HTML_RUN_ID_RE.match(current) and run_id > current:
+            # le run_id commence par son horodatage UTC : un run postérieur au courant n'existe pas
+            raise HtmlLookupError("run_inconnu")
+        cache_dir = self._html_run_cache_dir(crawl_id, run_id)
+        marker = os.path.join(cache_dir, ".complete")
+        if not os.path.isfile(marker):
+            lock_key = f"html_run_lock:{crawl_id}:{run_id}"
+            lock_value = await self._acquire_ownership_lock(
+                lock_key, settings.UNSTASH_LOCK_TTL_SECONDS
+            )
+            if lock_value is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error_code": "OPERATION_IN_PROGRESS", "operation": "html_run_extract"},
+                )
+            tar_name = self.run_archive_name(crawl_id, run_id)
+            downloaded = False
+            try:
+                if not os.path.isfile(marker):
+                    # A780 task 6: pending local copy first, else GCS through the daemon.
+                    archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
+                    await self._extract_run_tar(archive_tar, cache_dir, run_id)
+                    self._sweep_html_run_cache(keep=cache_dir)
+            finally:
+                if downloaded:
+                    self.cleanup_temp_download(tar_name)
+                await self._release_ownership_lock(lock_key, lock_value)
+        dataset_dir = self._dataset_dir_for_job(
+            {"storage_path": cache_dir, "domain": job_info.get("domain")}
+        )
+        if not dataset_dir:
+            raise HtmlLookupError("donnees_introuvables")
+        return dataset_dir
+
+    def _load_html_index(self, dataset_dir: str) -> Dict[str, str]:
+        try:
+            with open(os.path.join(dataset_dir, "html_index.json"), encoding="utf-8") as f:
+                idx = json.load(f).get("index", {})
+            return idx if isinstance(idx, dict) else {}
+        except Exception:
+            return {}
+
+    def _read_page_record(self, dataset_dir: str, fname: Optional[str]) -> Optional[dict]:
+        """Fiche {url, content} lisible, url et content chaînes ; sinon None."""
+        if not fname:
+            return None
+        try:
+            with open(os.path.join(dataset_dir, fname), encoding="utf-8") as f:
+                rec = json.load(f)
+        except Exception:
+            return None
+        if not isinstance(rec, dict) or not isinstance(rec.get("url"), str):
+            return None
+        if not isinstance(rec.get("content"), str):
+            return None
+        return rec
+
+    def _scan_key_map(self, dataset_dir: str) -> Dict[str, str]:
+        """Clé normalisée -> fichier, par balayage (ordre os.listdir, le premier gagne,
+        comme le repli de _lookup_url_in_dataset)."""
+        keys: Dict[str, str] = {}
+        for fname in os.listdir(dataset_dir):
+            if not fname.endswith(".json") or fname == "html_index.json":
+                continue
+            rec = self._read_page_record(dataset_dir, fname)
+            if rec is not None:
+                keys.setdefault(self._normalize_url_key(rec["url"]), fname)
+        return keys
+
+    def build_run_pages(self, dataset_dir: str, urls: List[str]) -> List[dict]:
+        """Une entrée par URL envoyée, dans l'ordre : html_index.json d'abord, sinon le
+        balayage (calculé une fois, au premier échec d'index)."""
+        idx = self._load_html_index(dataset_dir)
+        scan: Optional[Dict[str, str]] = None
+        pages = []
+        for url in urls:
+            cle = self._normalize_url_key(url)
+            rec = self._read_page_record(dataset_dir, idx.get(cle))
+            if rec is None:
+                if scan is None:
+                    scan = self._scan_key_map(dataset_dir)
+                rec = self._read_page_record(dataset_dir, scan.get(cle))
+            if rec is None:
+                pages.append({"url": url, "etat": "introuvable", "code": "url_absente", "html": None})
+            else:
+                pages.append({"url": url, "etat": "present", "code": None, "html": rec["content"]})
+        return pages
+
+    def build_run_manifest(self, dataset_dir: str) -> List[dict]:
+        """Une entrée par clé, triée par clé ; fiche choisie comme build_run_pages() ;
+        sha256 et taille sur content.encode("utf-8")."""
+        idx = self._load_html_index(dataset_dir)
+        scan = self._scan_key_map(dataset_dir)
+        pages = []
+        for cle in sorted(scan):
+            rec = self._read_page_record(dataset_dir, idx.get(cle))
+            if rec is None:
+                rec = self._read_page_record(dataset_dir, scan[cle])
+            if rec is None:
+                continue
+            try:
+                data = rec["content"].encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            pages.append({"url": rec["url"], "cle": cle,
+                          "sha256": hashlib.sha256(data).hexdigest(), "taille": len(data)})
+        return pages
+
+    async def read_run_pages(self, job_info: dict, run_id: str, urls: List[str]) -> List[dict]:
+        dataset_dir = await self.resolve_run_dataset_dir(job_info, run_id)
+        return await anyio.to_thread.run_sync(self.build_run_pages, dataset_dir, urls)
+
+    async def read_run_manifest(self, job_info: dict, run_id: str) -> List[dict]:
+        dataset_dir = await self.resolve_run_dataset_dir(job_info, run_id)
+        return await anyio.to_thread.run_sync(self.build_run_manifest, dataset_dir)
 
     def _generate_archive_sync(self, job_info: dict, include: List[IncludeInArchive]) -> str:
         """
