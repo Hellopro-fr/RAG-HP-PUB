@@ -299,7 +299,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 6
 
 ### TODO 7 — Docs: gateway CLAUDE.md
-Owner: claude          Status: todo
+Owner: claude          Status: done (main session)
 Depends on: TODO 2, TODO 3
 Can run in parallel with: none
 Difficulty: D1 — docs
