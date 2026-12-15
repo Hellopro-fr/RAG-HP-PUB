@@ -90,7 +90,7 @@ Leexi's `GET /calls` has no "exclude participant" filter (`internal/leexi/client
 1. Fetch the requested page.
 2. For each item in `data`: decide with its `speakers`/owner. If the item has no speaker UUID, fetch the call with `GetCall` and decide on it, even when the item has an owner (the owner alone would miss a Boss who speaks in someone else's call). If that fails, drop the item (fail closed).
 3. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
-4. Return `{"data": [...kept], "page": <requested page>, "items": <requested items>}`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through counts.
+4. Use whole Leexi pages: never cut `data` at `items`, so it can hold more than `items` calls (fewer than 2 × `items`). Return `{"data": [...kept], "page": <requested page>, "items": <requested items>, "next_page": <last fetched page + 1, or null when Leexi has no more>}`. The client continues from `next_page`, so no call is repeated or skipped. When the 5-page ceiling stops the search, `next_page` is set even if `data` is short or empty. The tool description tells the client to use `next_page`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through totals. Accepted limit: a client can still estimate how many calls were hidden from the pages read versus the calls returned; it learns a number only.
 5. A response without a top-level `data` array → tool error (fail closed).
 
 Without the header, search returns Leexi's raw JSON unchanged (F2 behaviour).
@@ -206,7 +206,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 3
 
 ### TODO 4 — Gateway: creator email in the request context
-Owner: claude          Status: todo
+Owner: claude          Status: done
 Depends on: none
 Can run in parallel with: TODO 1, TODO 2, TODO 6
 Difficulty: D1 — one context value in two middlewares
@@ -278,7 +278,7 @@ Contract:
 Approach: reuse `extractSpeakerUUIDs` / `extractOwnerUUID`. Mark the 5-page ceiling with a `ponytail:` comment.
 Config / env: none.
 
-Done when: tests cover: not active; protected speaker + requester absent → refused; requester speaks → allowed; owner fallback; no participants → refused; search drops protected items, refills from the next page, stops at 5 extra pages, fetches a call when an item has no speakers, drops an item whose fetch fails, output has no Leexi total, missing `data` → error.
+Done when: tests cover: not active; protected speaker + requester absent → refused; requester speaks → allowed; owner fallback; no participants → refused; search drops protected items, refills from the next page, stops at 5 extra pages, fetches a call when an item has no speakers, drops an item whose fetch fails, output has no Leexi total, following `next_page` returns every visible call exactly once, `next_page` is null at the end and set at the 5-page ceiling, missing `data` → error.
 How to test: `go test ./...` in `mcp-leexi-service` (fake Leexi HTTP server like the existing tests).
 
 Checklist before commit:
