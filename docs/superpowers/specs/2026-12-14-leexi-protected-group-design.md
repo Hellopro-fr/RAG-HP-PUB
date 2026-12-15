@@ -240,7 +240,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 4
 
 ### TODO 5 — Frontend: Groups page and protected-group select
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet medium)
 Depends on: TODO 2 (API contract of spec §6; can start against the contract)
 Can run in parallel with: TODO 3, TODO 6
 Difficulty: D2 — new admin page + one select

@@ -8,6 +8,27 @@
         </button>
       </div>
 
+      <div class="mb-6">
+        <label for="protected-group" class="block text-sm font-semibold text-gray-900 dark:text-white mb-1">Groupe protégé</label>
+        <div v-if="protectedError" class="text-sm text-error-600 dark:text-error-400 mb-2" role="alert">{{ protectedError }}</div>
+        <select
+          v-if="protectedLoaded"
+          id="protected-group"
+          data-test="protected-group"
+          :value="protectedId"
+          :disabled="protectedSaving"
+          aria-describedby="protected-group-help"
+          class="text-sm rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-800 dark:text-gray-200 px-2 py-1"
+          @change="changeProtected($event.target as HTMLSelectElement)"
+        >
+          <option value="">Aucun</option>
+          <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }} ({{ g.members.length }} {{ g.members.length > 1 ? 'membres' : 'membre' }})</option>
+        </select>
+        <p id="protected-group-help" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          Les appels des membres de ce groupe ne sont visibles que par leurs participants et par les membres du groupe.
+        </p>
+      </div>
+
       <div>
       <h3 class="text-sm font-semibold text-gray-900 dark:text-white mb-3">Niveaux d'accès par utilisateur</h3>
       <div v-if="levelsError" class="text-sm text-error-600 dark:text-error-400 mb-2">{{ levelsError }}</div>
@@ -60,15 +81,27 @@
       </form>
     </div>
     </div>
+
+    <ConfirmDialog
+      :open="pendingGroup !== undefined"
+      :title="pendingGroup === null ? 'Retirer la protection' : 'Remplacer le groupe protégé'"
+      :message="confirmMessage"
+      :confirm-label="pendingGroup === null ? 'Retirer la protection' : 'Remplacer le groupe'"
+      @update:open="cancelPending"
+      @confirm="confirmPending"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { serverAccessLevelsApi, accessLevelErrorMessage } from '@/api/server-access-levels'
+import { userGroupsApi } from '@/api/user-groups'
+import ConfirmDialog from '@/components/shared/ConfirmDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { ACCESS_LEVEL_LABELS } from '@/types/server-access-level'
 import type { AccessLevel, ServerAccessLevel } from '@/types/server-access-level'
+import type { UserGroup } from '@/types/user-group'
 
 const props = defineProps<{ serverId: string; serverName: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -80,7 +113,28 @@ const levelsError = ref('')
 const newEmail = ref('')
 const newLevel = ref<AccessLevel>('self')
 
-onMounted(loadLevels)
+// Protected group: protectedLoaded stays false until the real value is known,
+// so a failed load never shows "Aucun" (= no protection) by default.
+const groups = ref<UserGroup[]>([])
+const protectedId = ref('')
+const protectedLoaded = ref(false)
+const protectedError = ref('')
+const protectedSaving = ref(false)
+// undefined = no dialog; null = clearing ("Aucun"); string = replacing by that group.
+const pendingGroup = ref<string | null | undefined>(undefined)
+const confirmMessage = computed(() => {
+  if (pendingGroup.value === null) {
+    return "Sans groupe protégé, les appels des membres de ce groupe redeviennent visibles selon le niveau d'accès de chacun. Confirmer ?"
+  }
+  const old = groups.value.find(g => g.id === protectedId.value)?.name ?? ''
+  return `Les appels des membres de l'ancien groupe « ${old} » ne seront plus protégés. Confirmer ?`
+})
+let protectedEl: HTMLSelectElement | undefined
+
+onMounted(() => {
+  loadLevels()
+  loadProtected()
+})
 
 // The backend answers 403 on the caller's own row; disable the controls up front.
 function isSelf(email: string): boolean {
@@ -124,5 +178,56 @@ async function addLevel() {
 
 function removeLevel(email: string) {
   return mutateLevels(() => serverAccessLevelsApi.remove(props.serverId, email))
+}
+
+async function loadProtected() {
+  try {
+    const [list, current] = await Promise.all([userGroupsApi.list(), userGroupsApi.getProtected(props.serverId)])
+    if (current !== null && !list.some(g => g.id === current)) {
+      throw new Error('Le groupe protégé enregistré est introuvable dans la liste des groupes.')
+    }
+    groups.value = list
+    protectedId.value = current ?? ''
+    protectedLoaded.value = true
+  } catch (err) {
+    protectedLoaded.value = false
+    protectedError.value = accessLevelErrorMessage(err)
+  }
+}
+
+function changeProtected(el: HTMLSelectElement) {
+  protectedEl = el
+  // Clearing or replacing a stored group widens visibility: ask first.
+  if (el.value === '' || protectedId.value !== '') {
+    pendingGroup.value = el.value === '' ? null : el.value
+    return
+  }
+  return saveProtected(el.value)
+}
+
+async function saveProtected(groupId: string | null) {
+  protectedError.value = ''
+  protectedSaving.value = true
+  try {
+    await userGroupsApi.setProtected(props.serverId, groupId)
+    protectedId.value = groupId ?? ''
+  } catch (err) {
+    protectedError.value = accessLevelErrorMessage(err)
+  } finally {
+    protectedSaving.value = false
+  }
+  // Failed or not, show the stored value in the select.
+  if (protectedEl) protectedEl.value = protectedId.value
+}
+
+function cancelPending() {
+  pendingGroup.value = undefined
+  if (protectedEl) protectedEl.value = protectedId.value
+}
+
+async function confirmPending() {
+  const target = pendingGroup.value
+  pendingGroup.value = undefined
+  if (target !== undefined) await saveProtected(target)
 }
 </script>
