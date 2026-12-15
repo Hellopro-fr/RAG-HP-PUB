@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -230,5 +231,84 @@ func TestInternalDirectory_TokenAndShape(t *testing.T) {
 	empty.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("unset server token must refuse: %d", w.Code)
+	}
+}
+
+// ownMembershipStore counts the writes that reach the repository.
+type ownMembershipStore struct {
+	*fakeGroupStore
+	writes int
+}
+
+func (s *ownMembershipStore) AddMember(id, email, by string) error {
+	s.writes++
+	return s.fakeGroupStore.AddMember(id, email, by)
+}
+
+func (s *ownMembershipStore) RemoveMember(id, email string) error {
+	s.writes++
+	return s.fakeGroupStore.RemoveMember(id, email)
+}
+
+// callAs is call with a chosen session email; "" means no session.
+func callAs(mux http.Handler, actor, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if actor != "" {
+		r = r.WithContext(context.WithValue(r.Context(), authSessionKey, &auth.SessionData{Email: actor}))
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
+
+func TestGroupOwnMembership(t *testing.T) {
+	store := &ownMembershipStore{fakeGroupStore: newFakeGroupStore()}
+	store.users["admin@example.com"] = true
+	var events []string
+	mux := groupMux(store, func(actor, action, target string) { events = append(events, action) })
+	const gid = "g1"
+	store.groups[gid] = &db.Group{ID: gid, Name: "CEO"}
+
+	const admin = "admin@example.com"
+	refused := []struct {
+		name, actor, email string
+		code               int
+		errCode            string
+	}{
+		{"same email", admin, "admin@example.com", 403, "own_membership"},
+		{"other case", admin, "Admin@Example.COM", 403, "own_membership"},
+		{"spaces", admin, "  admin@example.com ", 403, "own_membership"},
+		{"caller stored in other case", "ADMIN@example.com", "admin@example.com", 403, "own_membership"},
+		{"accented look-alike", admin, "admín@example.com", 400, "invalid_request"},
+		{"control character", admin, "admin@example.com\x00", 400, "invalid_request"},
+		{"no session", "", "alice@example.com", 403, "caller_identity"},
+		{"accented caller", "admín@example.com", "alice@example.com", 403, "caller_identity"},
+	}
+	for _, c := range refused {
+		for _, op := range []string{"add", "remove"} {
+			var w *httptest.ResponseRecorder
+			if op == "add" {
+				b, _ := json.Marshal(memberInput{Email: c.email})
+				w = callAs(mux, c.actor, "POST", "/g/"+gid+"/members", string(b))
+			} else {
+				w = callAs(mux, c.actor, "DELETE", "/g/"+gid+"/members/"+url.PathEscape(c.email), "")
+			}
+			if w.Code != c.code || !strings.Contains(w.Body.String(), c.errCode) {
+				t.Errorf("%s %s: got %d %s, want %d %s", c.name, op, w.Code, w.Body, c.code, c.errCode)
+			}
+		}
+	}
+	if store.writes != 0 || len(events) != 0 || len(store.members[gid]) != 0 {
+		t.Fatalf("a refusal must write and audit nothing: writes=%d events=%v members=%v", store.writes, events, store.members)
+	}
+
+	if w := callAs(mux, admin, "POST", "/g/"+gid+"/members", `{"email":"alice@example.com"}`); w.Code != http.StatusOK {
+		t.Fatalf("add another person: %d %s", w.Code, w.Body)
+	}
+	if w := callAs(mux, admin, "DELETE", "/g/"+gid+"/members/alice@example.com", ""); w.Code != http.StatusNoContent {
+		t.Fatalf("remove another person: %d %s", w.Code, w.Body)
+	}
+	if store.writes != 2 || len(events) != 2 {
+		t.Fatalf("another person: writes=%d events=%v", store.writes, events)
 	}
 }

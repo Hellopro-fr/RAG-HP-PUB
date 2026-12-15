@@ -186,6 +186,39 @@ func (h *AdminGroupHandlers) Delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// checkMemberEmail refuses an admin changing their own group membership (a
+// group decides who reads which Leexi calls). Order: target email valid (400),
+// then caller identity (403), then own-email comparison (403). It runs before
+// any repository call, so a refusal writes and audits nothing. Both emails must
+// be printable ASCII: MySQL folds accents ("josé" = "jose"), EqualFold does
+// not, so a look-alike could otherwise reach the caller's own row. It writes
+// the error itself; email is already trimmed.
+func checkMemberEmail(w http.ResponseWriter, r *http.Request, email string) bool {
+	if !isPrintableASCII(email) {
+		writeJSONErr(w, http.StatusBadRequest, "invalid_request", "email must be printable ASCII")
+		return false
+	}
+	caller := strings.TrimSpace(actorOf(r))
+	if !isPrintableASCII(caller) {
+		writeJSONErr(w, http.StatusForbidden, "caller_identity", "your identity cannot be verified")
+		return false
+	}
+	if strings.EqualFold(email, caller) {
+		writeJSONErr(w, http.StatusForbidden, "own_membership", "you cannot change your own group membership")
+		return false
+	}
+	return true
+}
+
 // AddMember handles POST /api/v1/admin/groups/{id}/members.
 func (h *AdminGroupHandlers) AddMember(w http.ResponseWriter, r *http.Request) {
 	var in memberInput
@@ -196,6 +229,9 @@ func (h *AdminGroupHandlers) AddMember(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(in.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		writeJSONErr(w, http.StatusBadRequest, "invalid_request", "email required")
+		return
+	}
+	if !checkMemberEmail(w, r, email) {
 		return
 	}
 	id := r.PathValue("id")
@@ -209,7 +245,10 @@ func (h *AdminGroupHandlers) AddMember(w http.ResponseWriter, r *http.Request) {
 
 // RemoveMember handles DELETE /api/v1/admin/groups/{id}/members/{email}.
 func (h *AdminGroupHandlers) RemoveMember(w http.ResponseWriter, r *http.Request) {
-	id, email := r.PathValue("id"), r.PathValue("email")
+	id, email := r.PathValue("id"), strings.TrimSpace(r.PathValue("email"))
+	if !checkMemberEmail(w, r, email) {
+		return
+	}
 	if err := h.d.Repo.RemoveMember(id, email); err != nil {
 		writeGroupErr(w, err)
 		return
