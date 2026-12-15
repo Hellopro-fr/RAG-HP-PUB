@@ -481,6 +481,27 @@ class CrawlerManager:
         # relaunch) never stashes, so skip the read there.
         prior_job_info = None if is_restart else await cache_service.get_json(job_key)
 
+        # A780 (D2b): a dropdata start erases the previous run's dataset (Node,
+        # crawler/src/main.ts dropDataset) and, for a stashed crawl, its stash tar
+        # (below). Refuse while that run's own tar is neither pending upload nor
+        # uploaded. Nothing has been claimed or written at this point.
+        if params.get("dropdata") and not is_restart:
+            run_archive_state = self._previous_run_archive_state(crawl_id, prior_job_info)
+            if run_archive_state in ("dead_letter", "missing"):
+                logger.warning(
+                    f"PREVIOUS_RUN_NOT_ARCHIVED crawl_id={crawl_id} "
+                    f"run_id={prior_job_info.get('run_id')} state={run_archive_state}"
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "error_code": "previous_run_not_archived",
+                        "crawl_id": crawl_id,
+                        "run_id": prior_job_info.get("run_id"),
+                        "run_archive_state": run_archive_state,
+                    },
+                )
+
         # Build job data early (pid will be patched after spawn).
         # last_heartbeat is set to now() immediately so concurrent reconciliation
         # on other replicas sees a fresh heartbeat — preventing the 60s blind
@@ -2714,6 +2735,11 @@ class CrawlerManager:
                 if os.path.exists(target_archive_path):
                     archive_size = os.path.getsize(target_archive_path)
                     logger.info(f"Archive already exists for '{crawl_id}' at '{target_archive_path}'. Skipping re-generation.")
+                    # A780 (D2): this pending tar stands as the run's archive too.
+                    if job_info.get("run_id"):
+                        await anyio.to_thread.run_sync(
+                            self._publish_run_archive, target_archive_path, crawl_id, job_info["run_id"])
+                        await self._record_run_archive(crawl_id, job_info["run_id"])
                     await self._mark_as_archived(crawl_id)
                     return {
                         "crawl_id": crawl_id,
@@ -2734,6 +2760,12 @@ class CrawlerManager:
                     download_path = await self._retrieve_from_gcs_daemon(crawl_id)
                     # Archive exists in GCS — this crawl was already archived. Just fix the status.
                     archive_size = os.path.getsize(download_path) if os.path.exists(download_path) else None
+                    # A780 (D2): the GCS tar this fallback adopts as the crawl's own
+                    # archive (gcs_tar_stale unset) stands as the run's archive too.
+                    if job_info.get("run_id") and os.path.exists(download_path):
+                        await anyio.to_thread.run_sync(
+                            self._publish_run_archive, download_path, crawl_id, job_info["run_id"])
+                        await self._record_run_archive(crawl_id, job_info["run_id"])
                     self.cleanup_temp_download(crawl_id)
                     await self._mark_as_archived(crawl_id)
                     logger.info(f"Archive for '{crawl_id}' found in GCS. Status corrected to 'archived'.")
@@ -2753,6 +2785,10 @@ class CrawlerManager:
                 logger.info(f"Archive disk state for '{crawl_id}': {baseline_state}")
 
                 required_bytes = self._estimate_archive_required_bytes(job_storage_path)
+                # A780 (D2): a crawl with a run_id also publishes its run tar, a byte
+                # copy of the crawl tar; both sit in the archives dir until uploaded.
+                if job_info.get("run_id"):
+                    required_bytes *= 2
                 required_bytes = max(required_bytes, 1_073_741_824)  # 1 GB floor
 
                 if baseline_state.get("free_bytes") is not None and baseline_state["free_bytes"] < required_bytes:
@@ -2879,6 +2915,19 @@ class CrawlerManager:
                         logger.warning(f"ARCHIVE_ABORTED_AFTER_TAR crawl_id={crawl_id} detail={conflict}")
                         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
 
+                    # A780 (D2): the run's own tar first, then {crawl_id}.tar.gz, so a
+                    # published crawl tar always has its run tar beside it. Taken from
+                    # the generation re-checked above. A failed copy aborts the archive
+                    # (500 below): nothing published, local data kept for a retry.
+                    run_id = claimed_job_info.get("run_id")
+                    if run_id:
+                        try:
+                            await anyio.to_thread.run_sync(
+                                self._publish_run_archive, staging_ready, crawl_id, run_id)
+                        except BaseException:
+                            await anyio.to_thread.run_sync(_abort_after_tar, staging_ready)
+                            raise
+                        await self._record_run_archive(crawl_id, run_id)
                     await anyio.to_thread.run_sync(_publish_archive, staging_ready)
                     logger.info(f"Successfully archived crawl '{crawl_id}' ({archive_size} bytes).")
 
@@ -2931,6 +2980,101 @@ class CrawlerManager:
             if os.path.exists(heavy):
                 raise RuntimeError(
                     f"storage/ tree only partially removed at '{heavy}' — disk space may not have been freed")
+
+    # A780 (D2): second, immutable tar per run, published next to {crawl_id}.tar.gz.
+    RUN_ARCHIVE_SEPARATOR = "__run__"
+    # Subdirectory of ARCHIVES_SHARED_PATH where tools/upload_daemon.sh moves a tar
+    # after MAX_RETRIES failed uploads (UPLOAD_DEAD_LETTER_SUBDIR, default kept).
+    RUN_ARCHIVE_DEAD_LETTER_SUBDIR = "dead_letter"
+
+    @staticmethod
+    def run_archive_name(crawl_id: str, run_id: str) -> str:
+        """Base name (no .tar.gz) of a run's tar: '{crawl_id}__run__{run_id}'.
+
+        The download daemon turns the basename of a .request file into
+        gs://{bucket}/crawls/{name}.tar.gz, so _retrieve_from_gcs_daemon(name)
+        fetches a run's tar unchanged."""
+        return f"{crawl_id}{CrawlerManager.RUN_ARCHIVE_SEPARATOR}{run_id}"
+
+    def _publish_run_archive(self, source_tar: str, crawl_id: str, run_id: str) -> str:
+        """Copy source_tar to ARCHIVES_SHARED_PATH/{crawl_id}__run__{run_id}.tar.gz.
+
+        Written under .staging/ (the upload daemon scans with find -maxdepth 1),
+        then renamed in place: the daemon never sees a partial file. No other run
+        ever writes this name; the same run may replace it (a stashed run resumed
+        with its run_id, then archived again). Sync: call through
+        anyio.to_thread.run_sync."""
+        archives_dir = settings.ARCHIVES_SHARED_PATH
+        name = self.run_archive_name(crawl_id, run_id)
+        staging_dir = os.path.join(archives_dir, ".staging")
+        os.makedirs(staging_dir, exist_ok=True)
+        staging_path = os.path.join(staging_dir, f"{name}.tar.gz")
+        target = os.path.join(archives_dir, f"{name}.tar.gz")
+        try:
+            shutil.copyfile(source_tar, staging_path)
+            os.replace(staging_path, target)
+        except BaseException:
+            try:
+                os.remove(staging_path)
+            except OSError:
+                pass
+            raise
+        logger.info(f"RUN_ARCHIVE_PUBLISHED crawl_id={crawl_id} run_id={run_id} path={target}")
+        return target
+
+    async def _record_run_archive(self, crawl_id: str, run_id: str) -> None:
+        """Write run_archive = '{crawl_id}__run__{run_id}' on the job blob, re-read
+        fresh like _mark_as_archived. Skipped when the blob now carries another
+        run_id: a tar belongs to the run it was taken from. start_crawl rebuilds
+        the blob without this key, so a new launch never inherits it."""
+        job_key = f"{CRAWL_JOB_PREFIX}{crawl_id}"
+        fresh_job_info = await cache_service.get_json(job_key)
+        if not fresh_job_info or fresh_job_info.get("run_id") != run_id:
+            logger.warning(
+                f"RUN_ARCHIVE_NOT_RECORDED crawl_id={crawl_id} run_id={run_id} "
+                f"reason=job_absent_or_other_run"
+            )
+            return
+        fresh_job_info["run_archive"] = self.run_archive_name(crawl_id, run_id)
+        await cache_service.set_json(job_key, fresh_job_info)
+
+    def _previous_run_archive_state(self, crawl_id: str, prior_job_info: Optional[dict]) -> str:
+        """D2b: where the tar of the run a dropdata start would erase stands.
+
+        'no_previous' | 'no_run_id' (blob written before A780) | 'not_archivable'
+        (status other than finished/archived: archive_crawl refuses those, so a
+        refusal could never be lifted; starting/running keep their own 409) |
+        'local' (pending upload) | 'uploaded' (recorded, gone from the watch dir,
+        not dead-lettered: the daemon deletes a tar after a successful cp) |
+        'dead_letter' | 'missing'. start_crawl refuses the last two."""
+        if not prior_job_info:
+            return "no_previous"
+        run_id = prior_job_info.get("run_id")
+        if not run_id:
+            return "no_run_id"
+        if prior_job_info.get("status") not in ("finished", "archived"):
+            return "not_archivable"
+        name = self.run_archive_name(crawl_id, run_id)
+        archives_dir = settings.ARCHIVES_SHARED_PATH
+        if os.path.exists(os.path.join(archives_dir, f"{name}.tar.gz")):
+            return "local"
+        if os.path.exists(os.path.join(archives_dir, self.RUN_ARCHIVE_DEAD_LETTER_SUBDIR, f"{name}.tar.gz")):
+            return "dead_letter"
+        if prior_job_info.get("run_archive") == name:
+            return "uploaded"
+        return "missing"
+
+    async def retrieve_run_archive(self, crawl_id: str, run_id: str) -> Tuple[str, bool]:
+        """Path of a run's tar, as get_results_archive does for a crawl tar: the
+        pending local copy if the upload daemon has not taken it yet, else the
+        download of crawls/{name}.tar.gz through _retrieve_from_gcs_daemon(name).
+        Returns (path, downloaded); downloaded=True means the caller frees it with
+        cleanup_temp_download(name) once read. 502/504 of the daemon propagate."""
+        name = self.run_archive_name(crawl_id, run_id)
+        local = os.path.join(settings.ARCHIVES_SHARED_PATH, f"{name}.tar.gz")
+        if os.path.exists(local):
+            return local, False
+        return await self._retrieve_from_gcs_daemon(name), True
 
     async def _mark_as_archived(self, crawl_id: str):
         """Updates job status to 'archived' in Redis to prevent double-archiving.
@@ -3334,6 +3478,23 @@ class CrawlerManager:
                     except Exception:
                         pass
                     raise HTTPException(status_code=500, detail=f"Stash archive creation failed: {str(e)}")
+
+                # A780 (D2): a FINISHED run stashed here is later archived by a GCS move
+                # stash/->crawls/ without re-tar (_move_stash_to_archive): publish its
+                # run tar now from the stash tar, recorded with stashed_at below. A
+                # failed copy is logged; the stash goes on (data safe in the stash
+                # tar) and a later dropdata start is refused, visibly.
+                stash_run_id = fresh_job_info.get("run_id")
+                if stash_run_id and fresh_job_info.get("status") == "finished":
+                    try:
+                        await anyio.to_thread.run_sync(
+                            self._publish_run_archive, final_path, crawl_id, stash_run_id)
+                        fresh_job_info["run_archive"] = self.run_archive_name(crawl_id, stash_run_id)
+                    except Exception as e:
+                        logger.warning(
+                            f"RUN_ARCHIVE_STASH_COPY_FAILED crawl_id={crawl_id} "
+                            f"run_id={stash_run_id}: {e}"
+                        )
 
                 # --- Mark as stashed in Redis (BEFORE deleting local data) ---
                 # Naive UTC ISO string — matches codebase convention (archived_at,

@@ -67,6 +67,10 @@ def classify_entry(
     cid = entry.get("crawl_id")
     if not cid or cid in exclude_ids:
         return None
+    # A780 (D2): {crawl_id}__run__{run_id}.tar.gz is a per-run copy of a crawl
+    # tar, audited as its own id; never queue material, whatever its category.
+    if "__run__" in cid:
+        return None
 
     category = entry.get("category")
 

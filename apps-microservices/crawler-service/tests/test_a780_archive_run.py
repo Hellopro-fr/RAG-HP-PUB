@@ -1,0 +1,300 @@
+"""A780 (decisions D2, D2b; plan task 6): a second, immutable tar per run,
+{crawl_id}__run__{run_id}.tar.gz, published next to {crawl_id}.tar.gz; read
+back through _retrieve_from_gcs_daemon(<name>); a dropdata start refused with
+409 previous_run_not_archived while the previous run's tar is neither pending
+upload nor uploaded. Manager-level tests: no Redis, no GCS, no network.
+"""
+import os as _os
+from collections import namedtuple
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+from app.core import crawler_manager
+from app.core.crawler_manager import CrawlerManager
+from app.core.config import settings
+
+RUN_ID = "20261214T150000Z-0a1b2c3d"
+OTHER_RUN_ID = "20261215T090000Z-ffff0000"
+RUN_NAME = f"900__run__{RUN_ID}"
+
+
+class _Sentinel(Exception):
+    """Raised by a stubbed step to stop a flow right after the point under test."""
+
+
+class _NoHeartbeat:
+    """Stand-in for _LockHeartbeat: no background task, no Redis."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _archives(monkeypatch, tmp_path):
+    archives = tmp_path / "archives"
+    archives.mkdir(exist_ok=True)
+    monkeypatch.setattr(settings, "ARCHIVES_SHARED_PATH", str(archives))
+    return archives
+
+
+def _files(directory):
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
+
+
+def _finished_job(tmp_path, **extra):
+    storage = tmp_path / "storage"
+    dataset = storage / "storage" / "datasets" / "x.fr"
+    dataset.mkdir(parents=True, exist_ok=True)
+    (dataset / "000000001.json").write_text(
+        '{"url": "https://x.fr/p/a", "content": "<html>a</html>"}', encoding="utf-8")
+    job = {"crawl_id": "900", "status": "finished", "domain": "x.fr",
+           "storage_path": str(storage)}
+    job.update(extra)
+    return job
+
+
+def _archive_manager(monkeypatch, tmp_path, job):
+    """From tests/test_gcs_tar_stale_a456.py:_archive_manager; the cache answers
+    `job` (claimed and fresh generation identical), the GCS fallback answers
+    502 (not in GCS) so archive_crawl reaches the fresh tar."""
+    cache = MagicMock()
+    cache.get_json = AsyncMock(return_value=job)
+    cache.set_json = AsyncMock()
+    cache.redis_client = AsyncMock()
+    cache.scan_keys_by_prefix = AsyncMock(return_value=[])
+    monkeypatch.setattr(crawler_manager, "cache_service", cache)
+    monkeypatch.setattr(crawler_manager, "_LockHeartbeat", _NoHeartbeat)
+    archives = _archives(monkeypatch, tmp_path)
+    m = CrawlerManager()
+    m._acquire_ownership_lock = AsyncMock(return_value="replica")
+    m._release_ownership_lock = AsyncMock(return_value=True)
+    m._mark_as_archived = AsyncMock()
+    m._record_run_archive = AsyncMock()
+    m.cleanup_temp_download = MagicMock()
+    m._retrieve_from_gcs_daemon = AsyncMock(
+        side_effect=HTTPException(status_code=502, detail="not in GCS (test)"))
+    m._get_archives_disk_state = MagicMock(return_value={"free_bytes": None})
+    m._estimate_archive_required_bytes = MagicMock(return_value=0)
+    m.get_status = AsyncMock(side_effect=RuntimeError("no status in this test"))
+    m._read_snapshot_state = MagicMock(return_value=None)
+    m._put_back_snapshot_state = MagicMock()
+    m._archive_post_tar_conflict = AsyncMock(return_value=None)
+    return m, archives
+
+
+def _start_manager(monkeypatch, tmp_path, prior):
+    """From tests/test_gcs_tar_stale_a456.py:_setup: start_crawl passes capacity
+    and lock, then stops at _cleanup_stale_state_for_relaunch (the sentinel).
+    `prior` is the blob start_crawl reads before writing its own."""
+    _UnameStub = namedtuple("uname_result", ["sysname", "nodename", "release", "version", "machine"])
+    monkeypatch.setattr(_os, "uname",
+                        lambda: _UnameStub("Linux", "test-replica", "5.0", "#1", "x86_64"),
+                        raising=False)
+    monkeypatch.setattr(settings, "CRAWLER_STORAGE_PATH", str(tmp_path))
+    archives = _archives(monkeypatch, tmp_path)
+    cache_mocks = {
+        "get_key": AsyncMock(),
+        "set_json": AsyncMock(),
+        "increment_key": AsyncMock(),
+        "safe_decrement_key": AsyncMock(),
+        "delete_key": AsyncMock(),
+        "get_json": AsyncMock(return_value=prior),
+    }
+    for name, mock in cache_mocks.items():
+        monkeypatch.setattr(crawler_manager.cache_service, name, mock, raising=False)
+    redis_mock = AsyncMock()
+    redis_mock.set = AsyncMock(return_value=True)
+    monkeypatch.setattr(crawler_manager.cache_service, "redis_client", redis_mock)
+    cache_mocks["get_key"].side_effect = ["10", "1"]
+    cache_mocks["increment_key"].return_value = 2
+    manager = CrawlerManager()
+    manager.local_processes = {}
+    monkeypatch.setattr(manager, "_cleanup_stale_state_for_relaunch",
+                        AsyncMock(side_effect=_Sentinel()))
+    return manager, cache_mocks, redis_mock, archives
+
+
+async def _start(manager, dropdata):
+    return await manager.start_crawl(
+        domain="x.fr", start_url="https://x.fr/", crawl_id="900",
+        callback_url="https://cb", failure_callback_url=None,
+        params={"dropdata": dropdata}, is_restart=False,
+    )
+
+
+def test_run_archive_name_format():
+    assert CrawlerManager.RUN_ARCHIVE_SEPARATOR == "__run__"
+    assert CrawlerManager.run_archive_name("900", RUN_ID) == "900__run__20261214T150000Z-0a1b2c3d"
+
+
+def test_publish_run_archive_copies_bytes_through_staging(monkeypatch, tmp_path):
+    archives = _archives(monkeypatch, tmp_path)
+    src = tmp_path / "src.tar.gz"
+    src.write_bytes(b"run-bytes")
+    m = CrawlerManager.__new__(CrawlerManager)
+    path = m._publish_run_archive(str(src), "900", RUN_ID)
+    assert path == str(archives / f"{RUN_NAME}.tar.gz")
+    assert (archives / f"{RUN_NAME}.tar.gz").read_bytes() == b"run-bytes"
+    assert _files(archives / ".staging") == []
+    assert src.read_bytes() == b"run-bytes"
+
+
+def test_publish_run_archive_same_run_replaces_other_run_untouched(monkeypatch, tmp_path):
+    archives = _archives(monkeypatch, tmp_path)
+    m = CrawlerManager.__new__(CrawlerManager)
+    first, other, second = (tmp_path / "a.tar.gz", tmp_path / "b.tar.gz", tmp_path / "c.tar.gz")
+    first.write_bytes(b"first")
+    other.write_bytes(b"other")
+    second.write_bytes(b"second")
+    m._publish_run_archive(str(first), "900", RUN_ID)
+    m._publish_run_archive(str(other), "900", OTHER_RUN_ID)
+    m._publish_run_archive(str(second), "900", RUN_ID)
+    assert (archives / f"{RUN_NAME}.tar.gz").read_bytes() == b"second"
+    assert (archives / f"900__run__{OTHER_RUN_ID}.tar.gz").read_bytes() == b"other"
+
+
+@pytest.mark.asyncio
+async def test_archive_fresh_publishes_run_tar_beside_crawl_tar(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "pending_upload"
+    assert (archives / "900.tar.gz").read_bytes() == (archives / f"{RUN_NAME}.tar.gz").read_bytes()
+    m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
+    m._mark_as_archived.assert_awaited_once_with("900")
+    assert _files(archives / ".staging") == []
+
+
+@pytest.mark.asyncio
+async def test_archive_fresh_without_run_id_publishes_crawl_tar_only(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "pending_upload"
+    assert _files(archives) == ["900.tar.gz"]
+    m._record_run_archive.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_archive_fresh_run_copy_failure_publishes_nothing(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    m._publish_run_archive = MagicMock(side_effect=OSError("disk full (test)"))
+    with pytest.raises(HTTPException) as exc:
+        await m.archive_crawl(job)
+    assert exc.value.status_code == 500
+    assert _files(archives) == []
+    assert _files(archives / ".staging") == []
+    m._mark_as_archived.assert_not_awaited()
+    assert (tmp_path / "storage" / "storage" / "datasets" / "x.fr" / "000000001.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_archive_pending_local_tar_stands_as_run_tar(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    (archives / "900.tar.gz").write_bytes(b"pending-crawl-tar")
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "pending_upload"
+    assert (archives / f"{RUN_NAME}.tar.gz").read_bytes() == b"pending-crawl-tar"
+    m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
+    m._mark_as_archived.assert_awaited_once_with("900")
+
+
+@pytest.mark.asyncio
+async def test_archive_gcs_fallback_tar_stands_as_run_tar(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    downloaded = tmp_path / "dl.tar.gz"
+    downloaded.write_bytes(b"gcs-crawl-tar")
+    m._retrieve_from_gcs_daemon = AsyncMock(return_value=str(downloaded))
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "already_in_gcs"
+    m._retrieve_from_gcs_daemon.assert_awaited_once_with("900")
+    assert (archives / f"{RUN_NAME}.tar.gz").read_bytes() == b"gcs-crawl-tar"
+    m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
+
+
+@pytest.mark.asyncio
+async def test_dropdata_refused_when_previous_run_tar_missing(monkeypatch, tmp_path):
+    prior = {"crawl_id": "900", "status": "archived", "run_id": RUN_ID}
+    manager, cache_mocks, redis_mock, _ = _start_manager(monkeypatch, tmp_path, prior)
+    with pytest.raises(HTTPException) as exc:
+        await _start(manager, dropdata=True)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error_code"] == "previous_run_not_archived"
+    assert exc.value.detail["crawl_id"] == "900"
+    assert exc.value.detail["run_id"] == RUN_ID
+    assert exc.value.detail["run_archive_state"] == "missing"
+    redis_mock.set.assert_not_awaited()
+    cache_mocks["set_json"].assert_not_awaited()
+    cache_mocks["increment_key"].assert_not_awaited()
+    manager._cleanup_stale_state_for_relaunch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dropdata_refused_when_run_tar_dead_lettered(monkeypatch, tmp_path):
+    prior = {"crawl_id": "900", "status": "archived", "run_id": RUN_ID, "run_archive": RUN_NAME}
+    manager, cache_mocks, redis_mock, archives = _start_manager(monkeypatch, tmp_path, prior)
+    (archives / "dead_letter").mkdir()
+    (archives / "dead_letter" / f"{RUN_NAME}.tar.gz").write_bytes(b"x")
+    with pytest.raises(HTTPException) as exc:
+        await _start(manager, dropdata=True)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["run_archive_state"] == "dead_letter"
+    redis_mock.set.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior, local_run_tar", [
+    (None, False),
+    ({"crawl_id": "900", "status": "archived"}, False),
+    ({"crawl_id": "900", "status": "failed", "run_id": RUN_ID}, False),
+    ({"crawl_id": "900", "status": "finished", "run_id": RUN_ID}, True),
+    ({"crawl_id": "900", "status": "archived", "run_id": RUN_ID, "run_archive": RUN_NAME}, False),
+], ids=["no_previous", "no_run_id", "not_archivable", "local", "uploaded"])
+async def test_dropdata_allowed(monkeypatch, tmp_path, prior, local_run_tar):
+    manager, _, redis_mock, archives = _start_manager(monkeypatch, tmp_path, prior)
+    if local_run_tar:
+        (archives / f"{RUN_NAME}.tar.gz").write_bytes(b"x")
+    with pytest.raises(_Sentinel):
+        await _start(manager, dropdata=True)
+    redis_mock.set.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_without_dropdata_never_checks_run_tar(monkeypatch, tmp_path):
+    prior = {"crawl_id": "900", "status": "archived", "run_id": RUN_ID}
+    manager, _, redis_mock, _ = _start_manager(monkeypatch, tmp_path, prior)
+    with pytest.raises(_Sentinel):
+        await _start(manager, dropdata=False)
+    redis_mock.set.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retrieve_run_archive_serves_pending_local_copy(monkeypatch, tmp_path):
+    archives = _archives(monkeypatch, tmp_path)
+    (archives / f"{RUN_NAME}.tar.gz").write_bytes(b"x")
+    m = CrawlerManager.__new__(CrawlerManager)
+    m._retrieve_from_gcs_daemon = AsyncMock()
+    path, downloaded = await m.retrieve_run_archive("900", RUN_ID)
+    assert path == str(archives / f"{RUN_NAME}.tar.gz")
+    assert downloaded is False
+    m._retrieve_from_gcs_daemon.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retrieve_run_archive_downloads_by_run_name(monkeypatch, tmp_path):
+    _archives(monkeypatch, tmp_path)
+    m = CrawlerManager.__new__(CrawlerManager)
+    m._retrieve_from_gcs_daemon = AsyncMock(return_value="/app/download_results/x.tar.gz")
+    path, downloaded = await m.retrieve_run_archive("900", RUN_ID)
+    assert (path, downloaded) == ("/app/download_results/x.tar.gz", True)
+    m._retrieve_from_gcs_daemon.assert_awaited_once_with(RUN_NAME)

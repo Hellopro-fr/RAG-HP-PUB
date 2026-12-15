@@ -211,6 +211,32 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
 
 **A456 exception (step 2 skipped).** A crawl started with `dropdata` carries `gcs_tar_stale = true` in its Redis blob (`start_crawl`). `archive_crawl` then skips the GCS fallback: `crawls/{crawl_id}.tar.gz` in GCS is the previous generation's tar (uploaded before the domain went to status 14), and `already_in_gcs` would leave it as the crawl's archive — `_restore_archived_crawl` would later restore the OLD site for the next update crawl. The fresh tar is uploaded by the upload daemon (`gcloud storage cp` overwrites the object); `_mark_as_archived` clears the flag. There is no deletion entry point for the `crawls/` prefix (the 2-phase delete of `_request_stash_tar_deletion` targets `stash/` only). Spec: `docs/superpowers/specs/2026-10-31-a456-bascule-13-14-design.md` § 4.9 (Marketplace repo).
 
+### Per-run tar and dropdata refusal (A780, D2 / D2b)
+
+- A crawl blob carrying a `run_id` (A780 task 5) gets, at each archive, a second tar
+  `{crawl_id}__run__{run_id}.tar.gz` in `ARCHIVES_SHARED_PATH`: a byte copy of the tar of that run, written
+  through `.staging/` then renamed (`_publish_run_archive`), recorded as `run_archive` on the blob. Sources: the
+  fresh tar (copied BEFORE `{crawl_id}.tar.gz` is published; a failed copy aborts the archive with 500, nothing
+  published), the pending local tar, the GCS fallback tar (`already_in_gcs`), and the stash tar of a `finished`
+  crawl (archiving a stashed crawl is a GCS move, no re-tar). The upload daemon sends it to `crawls/` unchanged
+  (`*.tar.gz`, `tools/upload_daemon.sh`). No other run ever writes that name; the same run may replace it.
+- Read back: `retrieve_run_archive(crawl_id, run_id)` returns the pending local copy, else
+  `_retrieve_from_gcs_daemon("{crawl_id}__run__{run_id}")` (the download daemon fetches `crawls/{name}.tar.gz`);
+  a downloaded file is freed with `cleanup_temp_download(name)`.
+- `{crawl_id}.tar.gz` and its readers are unchanged (allowlist, stash, `download_daemon.sh`, the audit).
+- `POST /start` with `dropdata`, previous blob `finished`/`archived` with a `run_id`, its run tar neither in
+  `ARCHIVES_SHARED_PATH` nor recorded and gone from it (or sitting in `dead_letter/`) ⇒ **409**
+  `{"error_code": "previous_run_not_archived", "crawl_id", "run_id", "run_archive_state"}`, raised before any
+  Redis write: nothing is erased. Archive the crawl, or move the dead-lettered tar from
+  `ARCHIVES_SHARED_PATH/dead_letter/` back into `ARCHIVES_SHARED_PATH` (host: `crawler_archives/`); the upload
+  daemon rescans that dir each cycle with a fresh retry count, and the guard sees it pending. Then retry. Blobs without
+  `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
+  `POST /archive/{crawl_id}` (409 already archived): no override exists (A780).
+- Host tools that LIST `crawls/` see run tars as extra ids `{crawl_id}__run__{run_id}`:
+  `tools/verify_archives_in_gcs.sh` adds them to the allowlist (harmless: lookups are by crawl_id),
+  `tools/gcs_archive_audit.py` inspects them too (both unchanged); `tools/build_update_mode_queue.py` skips any
+  `crawl_id` containing `__run__` (`classify_entry()`, A780), so a run tar never enters the update-mode queue.
+
 ### Tmp file isolation via `.staging/`
 
 Archives are first written to `/app/archives/.staging/{crawl_id}.tar.gz` and only moved to `/app/archives/{crawl_id}.tar.gz` after size and integrity checks pass. The upload daemon (`tools/upload_daemon.sh`) uses `find -maxdepth 1`, which ignores subdirectories — so it only sees completed archives.
