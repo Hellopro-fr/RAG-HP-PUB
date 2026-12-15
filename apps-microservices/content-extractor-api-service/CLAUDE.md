@@ -58,7 +58,7 @@ python -m pytest tests/ -v
 | `REDIS_URL` | `redis://redis:6379` | Job store + result cache. Absent → async `503`; sync degrades cache-less |
 | `RESULT_CACHE_ENABLED` | `true` | Result cache kill-switch |
 | `RESULT_CACHE_TTL_S` | `86400` | Result cache TTL (24h) |
-| `RESULT_CACHE_VERSION` | `v2` | Bump to invalidate cache on extractor/boilerpy3 change (`v2`: debug pick aligned on production, R10 a) |
+| `RESULT_CACHE_VERSION` | `v3` | Bump to invalidate cache on extractor/boilerpy3 change (`v3`: `/clean` text keeps long blocks after a link-heavy block, A833; `v2`: debug pick aligned on production, R10 a) |
 | `SYNC_MAX_INFLIGHT` | `0` | Sync admission cap (`0` = disabled) |
 | `ASYNC_JOBS_ENABLED` | `true` | Async API kill-switch (`false` → submit `503`, no `Retry-After`) |
 | `MAX_ACTIVE_JOBS` | `8` | Per-worker in-flight async jobs (capacity `503` + `Retry-After` beyond) |

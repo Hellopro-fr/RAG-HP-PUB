@@ -7,6 +7,8 @@ Requête test : "armoire medicale"
 Données : produits réels extraits de la base edgb2b (produit_front + rubrique_front)
 """
 
+import os
+
 import typesense
 import time
 import json
@@ -17,7 +19,7 @@ import sys
 # ============================================================
 TYPESENSE_HOST = "localhost"
 TYPESENSE_PORT = "8108"
-TYPESENSE_API_KEY = "hp_poc_2026"
+TYPESENSE_API_KEY = os.environ["TS_API_KEY"]  # obligatoire
 COLLECTION_NAME = "produits_hellopro"
 
 client = typesense.Client({

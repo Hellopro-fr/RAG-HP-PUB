@@ -41,8 +41,10 @@ GKE_API="${GKE_API:-http://10.0.1.240:8570}"
 # La collection cible (defaut = settings du service GKE)
 TS_COLLECTION="${TS_COLLECTION:-produits_prod}"
 
-# Sync token (cron Ecritel). Doit matcher SYNC_TOKEN en env du service GKE.
-SYNC_TOKEN="${SYNC_TOKEN:-hp_sync_2026_04_30_xZ7q}"
+# Jetons du service GKE, uniquement par l'environnement (aucune valeur par defaut) :
+# SYNC_TOKEN = en-tete X-Sync-Token (/sync), ADMIN_TOKEN = X-Admin-Token (/admin, /ingest).
+SYNC_TOKEN="${SYNC_TOKEN:?exporter SYNC_TOKEN (jeton X-Sync-Token du service)}"
+ADMIN_TOKEN="${ADMIN_TOKEN:?exporter ADMIN_TOKEN (jeton X-Admin-Token du service)}"
 
 # Taille de chunk pour /ingest/categories/batch (route bloquante)
 # A 20 categories de ~500 produits = ~10k docs par appel = ~2-5 min
@@ -76,7 +78,7 @@ step_pending() { [ ! -f "$CHECKPOINT_DIR/$1.done" ]; }
 
 api_get() {
     # api_get <path>
-    curl -sf "$GKE_API$1" || return 1
+    curl -sf -H "X-Admin-Token: $ADMIN_TOKEN" "$GKE_API$1" || return 1
 }
 
 api_post_json() {
@@ -90,6 +92,7 @@ api_post_json() {
     code=$(curl -s -o "$tmp" -w "%{http_code}" \
                 -X POST "$GKE_API$path" \
                 -H "Content-Type: application/json" \
+                -H "X-Admin-Token: $ADMIN_TOKEN" \
                 --max-time 1800 \
                 "$@" \
                 -d "$body" 2>&1) || code="000"

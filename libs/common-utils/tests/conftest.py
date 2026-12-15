@@ -34,5 +34,7 @@ if importlib.util.find_spec("pymilvus") is None:
     _fake.CollectionSchema = lambda *a, **k: None
     _fake.DataType = types.SimpleNamespace(INT64=5, VARCHAR=21, FLOAT_VECTOR=101)
     _fake.Collection = lambda *a, **k: None
+    _fake.Function = lambda *a, **k: None
+    _fake.FunctionType = types.SimpleNamespace(BM25=1)
 
     sys.modules["pymilvus"] = _fake

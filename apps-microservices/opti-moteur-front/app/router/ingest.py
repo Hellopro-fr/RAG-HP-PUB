@@ -1,5 +1,7 @@
 """Routes d'ingestion Milvus -> Typesense."""
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+
+from app.core.security import require_admin_token
 
 from app.schemas.ingest import (
     IngestCategoryRequest, IngestCategoriesBatchRequest,
@@ -9,7 +11,8 @@ from app.services.ingestion_service import (
     ingest_by_category, ingest_categories_batch,
 )
 
-router = APIRouter(prefix="/ingest", tags=["Ingestion"])
+# Ingestion = ecriture dans Typesense : en-tete X-Admin-Token exige.
+router = APIRouter(prefix="/ingest", tags=["Ingestion"], dependencies=[Depends(require_admin_token)])
 
 
 @router.post(

@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     # de la rejeter en fetch_empty_content. Un seul saut, jamais récursif.
     STUB_PAGE_HOP_ENABLED: bool = True
 
+    # A727 : rejet d'une page interne du crawler (HTML fourni, mode simple) jugée
+    # française dans son ensemble mais dont le 1er bloc de texte d'au moins
+    # DESCRIPTION_MIN_BLOCK_CHARS caractères après le 1er <h1 est dans une autre
+    # langue (fastText >= DESCRIPTION_FOREIGN_MIN_CONF). Méthode suffixée
+    # « +description_foreign ». false = kill-switch.
+    DESCRIPTION_LANG_CHECK_ENABLED: bool = True
+    DESCRIPTION_MIN_BLOCK_CHARS: int = 150
+    DESCRIPTION_FOREIGN_MIN_CONF: float = 0.8
+
     # Rattrapage par variante d'URL sur verdict inexploitable (Check_nok_v2,
     # fetch_empty_content). Budget horloge total des sondes, vérifié AVANT
     # chaque variante ; dépassé, le verdict d'origine est rendu inchangé.

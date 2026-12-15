@@ -99,6 +99,10 @@ Réponse :
 }
 ```
 
+> Toutes les routes `/ingest` et `/admin` exigent l'en-tete `X-Admin-Token` (variable
+> d'environnement `ADMIN_TOKEN`), sauf `GET /admin/compute-idf/status`. Les routes
+> `/sync` exigent `X-Sync-Token` (`SYNC_TOKEN`).
+
 ### `POST /ingest/category`
 Ingère 1 catégorie depuis Milvus (blocking).
 ```json

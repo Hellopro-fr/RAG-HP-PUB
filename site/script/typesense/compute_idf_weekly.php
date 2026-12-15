@@ -23,28 +23,57 @@
  *   A declencher aussi manuellement apres toute ingestion massive de
  *   nouvelles categories (cf migrate_to_gke.sh).
  *
+ * Execution en ligne de commande (sans jeton, sans delai web ; conseille
+ * pour un lancement a la main, le calcul dure ~20 min) :
+ *   php script/typesense/compute_idf_weekly.php   (depuis la racine du site)
+ *
  * Comportement :
- *   - Verifie le token GET ?token=XXX (auth cron)
+ *   - Verifie le token GET ?token=XXX (auth cron) ; pas de token en ligne de commande
  *   - POST sur /admin/compute-idf avec X-Admin-Token (auth service)
  *   - Service GKE retourne {"status":"started"} immediatement
- *   - Cron PHP exit 0 sans attendre la fin (la regen tourne en background)
- *   - Logs : timestamp + status + duree (donnees observables via curl status apres)
+ *   - Attend la fin du calcul (1 h max, comme le delai du service), puis
+ *     propage le nouvel IDF aux autres pods (/admin/reload-idf)
+ *   - Chaque ligne de log est envoyee tout de suite au client
  *
  * Cron suggere : dimanche 4h du matin (apres le sync quotidien synonymes qui
  * tourne a 3h30) :
- *   0 4 * * 0 wget -qO- "https://script.hellopro.fr/script/typesense/compute_idf_weekly.php?token=XXX"
+ *   0 4 * * 0 wget -qO- --tries=1 "https://script.hellopro.fr/script/typesense/compute_idf_weekly.php?token=XXX"
+ * (--tries=1 : sans lui, wget relance l'appel s'il est coupe, donc un 2e calcul.)
  * =============================================================================
  */
 
-header('Content-Type: text/plain; charset=UTF-8');
+$EN_CLI = (PHP_SAPI === 'cli');
+
+if (!$EN_CLI) {
+    header('Content-Type: text/plain; charset=UTF-8');
+}
+
+// Code HTTP de la reponse web (sans effet en ligne de commande, ni une fois
+// les premieres lignes de log envoyees).
+function code_http($code)
+{
+    if (PHP_SAPI !== 'cli' && !headers_sent()) {
+        http_response_code($code);
+    }
+}
 
 // =============================================================================
 // SECURITE : token jetable (cron PHP)
 // =============================================================================
-define('HTTP_TOKEN', 'hp_idfcron_2026_05_22_xZ7q');
+// Jetons lus hors du code : no_read_access/typesense/jetons_typesense.php
+// (fichier propre au serveur, jamais copie dans un depot).
+$JETONS = @include __DIR__ . '/../../no_read_access/typesense/jetons_typesense.php';
+if (!is_array($JETONS) || empty($JETONS['HTTP_COMPUTE_IDF']) || empty($JETONS['ADMIN_TOKEN'])) {
+    code_http(500);
+    echo "CONFIG - fichier de jetons absent ou incomplet\n";
+    exit(1);
+}
+define('HTTP_TOKEN', $JETONS['HTTP_COMPUTE_IDF']);
+define('GKE_ADMIN_TOKEN', $JETONS['ADMIN_TOKEN']);
+unset($JETONS);
 
-if (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN) {
-    http_response_code(403);
+if (!$EN_CLI && (!isset($_GET['token']) || !is_string($_GET['token']) || !hash_equals(HTTP_TOKEN, $_GET['token']))) {
+    code_http(403);
     echo "FORBIDDEN - token manquant ou invalide\n";
     exit;
 }
@@ -52,15 +81,22 @@ if (!isset($_GET['token']) || $_GET['token'] !== HTTP_TOKEN) {
 // =============================================================================
 // CONFIG
 // =============================================================================
-// Token X-Admin-Token a passer au service GKE. DOIT matcher settings.ADMIN_TOKEN
-// dans app/core/credentials.py cote service Python (defaut : hp_admin_2026_05_22_xZ7q).
-define('GKE_ADMIN_TOKEN', 'hp_admin_2026_05_22_xZ7q');
+// Jeton X-Admin-Token du service GKE (= variable ADMIN_TOKEN du deploiement) :
+// GKE_ADMIN_TOKEN, defini plus haut depuis le fichier de jetons.
 
 $IDF_URL = 'https://api.hellopro.eu/optimoteur-service/admin/compute-idf';
 $STATUS_URL = 'https://api.hellopro.eu/optimoteur-service/admin/compute-idf/status';
 $TIMEOUT_SEC = 30;
 
 $t0 = microtime(true);
+
+// Envoyer chaque ligne de log tout de suite. Avec un tampon de sortie, le
+// client web (wget) pouvait ne rien recevoir pendant tout le calcul, couper
+// au-dela de son delai de lecture, puis relancer l'appel.
+while (ob_get_level() > 0) {
+    @ob_end_flush();
+}
+@ob_implicit_flush(true);
 
 function log_line($level, $msg)
 {
@@ -89,7 +125,7 @@ if ($rawStatus !== false) {
     if (is_array($statusData) && isset($statusData['status']) && $statusData['status'] === 'running') {
         log_line('WARN', "Une regeneration est deja en cours (started_at=" .
                  ($statusData['started_at'] ?? '?') . "). Skip.");
-        http_response_code(409);
+        code_http(409);
         exit(0);
     }
 }
@@ -97,6 +133,7 @@ if ($rawStatus !== false) {
 // =============================================================================
 // TRIGGER /admin/compute-idf
 // =============================================================================
+$t_declenchement = time();
 $ch = curl_init($IDF_URL);
 curl_setopt_array($ch, [
     CURLOPT_POST           => true,
@@ -121,7 +158,7 @@ curl_close($ch);
 
 if ($errno !== 0 || $raw === false) {
     log_line('ERROR', "curl echoue (errno=$errno, http=$http) : $errstr");
-    http_response_code(502);
+    code_http(502);
     exit(1);
 }
 
@@ -133,7 +170,7 @@ log_line('INFO', sprintf("trigger OK en %.2fs (http=%d, response=%s)", $total_t,
 $data = @json_decode($raw, true);
 if (!is_array($data)) {
     log_line('ERROR', "Reponse non-JSON : $raw");
-    http_response_code(502);
+    code_http(502);
     exit(1);
 }
 
@@ -149,12 +186,17 @@ if ($status !== 'started') {
 log_line('INFO', sprintf("Regen IDF declenchee pour collection=%s en %.2fs", $coll, $dt));
 
 // =============================================================================
-// POLLING jusqu'a fin de la regeneration (timeout 15 min)
+// POLLING jusqu'a fin de la regeneration (1 h max)
 // =============================================================================
+// Chaque pod derriere le LoadBalancer a son propre statut. Un statut demarre
+// avant notre declenchement vient d'un autre pod (calcul precedent) : il est
+// ignore, sinon son ancien "ok" ou "error" passerait pour celui de ce calcul.
 $RELOAD_URL    = 'https://api.hellopro.eu/optimoteur-service/admin/reload-idf';
-$POLL_TIMEOUT  = 900;   // 15 min max
+$POLL_TIMEOUT  = 3600;  // 1 h max (= IDF_TIMEOUT_S cote service)
 $POLL_INTERVAL = 15;    // 15s entre les polls
+$MARGE_HORLOGE = 120;   // ecart tolere entre les horloges d'Ecritel et de GKE (s)
 $elapsed = 0;
+$termine = false;
 
 log_line('INFO', "Polling status (max {$POLL_TIMEOUT}s)...");
 while ($elapsed < $POLL_TIMEOUT) {
@@ -173,12 +215,17 @@ while ($elapsed < $POLL_TIMEOUT) {
 
     $sData = @json_decode($sRaw, true);
     $sStatus = is_array($sData) ? ($sData['status'] ?? '?') : '?';
+    $sDebut  = (is_array($sData) && !empty($sData['started_at'])) ? strtotime($sData['started_at']) : false;
+    if ($sDebut === false || $sDebut < $t_declenchement - $MARGE_HORLOGE) {
+        $sStatus = 'autre_pod';
+    }
 
     if ($sStatus === 'ok') {
         $duration = $sData['duration_s'] ?? '?';
         $gcs_ok   = $sData['gcs_uploaded'] ?? null;
         log_line('OK', "compute-idf termine apres {$duration}s (gcs_uploaded=" .
                        json_encode($gcs_ok) . ")");
+        $termine = true;
         break;
     }
     if ($sStatus === 'error' || $sStatus === 'exception') {
@@ -191,7 +238,7 @@ while ($elapsed < $POLL_TIMEOUT) {
     }
 }
 
-if ($elapsed >= $POLL_TIMEOUT) {
+if (!$termine) {
     log_line('ERROR', "Timeout polling apres {$POLL_TIMEOUT}s");
     exit(1);
 }

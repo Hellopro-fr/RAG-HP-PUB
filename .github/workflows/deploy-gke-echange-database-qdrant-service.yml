@@ -10,6 +10,7 @@ on:
     branches: [prod]
     paths:
       - 'apps-microservices/echange-database-qdrant-service/**'
+      - 'libs/common-utils/**'   # lib embarquee par l'image : sa modification redeploie le service
       - '.github/workflows/deploy-gke-echange-database-qdrant-service.yml'
   workflow_dispatch: {}
 

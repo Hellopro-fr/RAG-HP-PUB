@@ -32,7 +32,7 @@ import typesense
 # ============================================================
 TS_HOST = os.getenv("TS_HOST", "localhost")
 TS_PORT = os.getenv("TS_PORT", "8108")
-TS_KEY = os.getenv("TS_API_KEY", "hp_poc_2026")
+TS_KEY = os.environ["TS_API_KEY"]  # obligatoire
 TS_COLLECTION = os.getenv("TS_COLLECTION", "produits_20k")
 QUERY_EMB_FILE = "data/query_embeddings.json"
 

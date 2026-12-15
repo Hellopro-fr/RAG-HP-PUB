@@ -22,7 +22,7 @@ from tqdm import tqdm
 # =============================================================================
 TS_HOST = os.getenv("TS_HOST", "localhost")
 TS_PORT = os.getenv("TS_PORT", "8108")
-TS_KEY = os.getenv("TS_API_KEY", "hp_poc_2026")
+TS_KEY = os.environ["TS_API_KEY"]  # obligatoire
 COLLECTION = os.getenv("TS_COLLECTION", "produits_200k")
 INPUT_FILE = os.getenv("INPUT", "data/products_200k.jsonl")
 BATCH_SIZE = int(os.getenv("BATCH", "2000"))

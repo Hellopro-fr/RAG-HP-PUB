@@ -30,7 +30,7 @@ services:
       - typesense-data:/data
     command: >-
       --data-dir /data
-      --api-key=${TYPESENSE_API_KEY:-hp_poc_2026}
+      --api-key=${TYPESENSE_API_KEY:?}
       --enable-cors
     restart: unless-stopped
     # Prod: limiter la RAM via mem_limit

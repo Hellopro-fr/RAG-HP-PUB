@@ -1,5 +1,6 @@
 from common_utils.embedding.Embedding import Embedding
 from common_utils.autres.CollectionName import CollectionName
+from embedding_service.core.liens_web import retirer_liens_web
 import logging
 from common_utils.metrics.prometheus import measure_processing_time
 
@@ -24,6 +25,11 @@ async def embed_input_data(input_data: dict, **kwargs) -> dict:
         raise ValueError("Le champ 'data' est vide ou manquant dans le message.")
 
     try:
+        # Pages de sites fournisseurs : les adresses des liens web sont retirées avant le découpage.
+        # Les autres collections passent inchangées ; le message reçu n'est pas modifié (copie).
+        if collection == CollectionName.SITEWEB and isinstance(datas, dict) and isinstance(datas.get("text"), str):
+            datas = {**datas, "text": retirer_liens_web(datas["text"])}
+
         result_embedding = await embedding_service.embed_data_clean(datas)
         
         if not result_embedding:

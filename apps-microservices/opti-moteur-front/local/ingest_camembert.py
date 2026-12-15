@@ -18,7 +18,7 @@ from poc_typesense import PRODUCTS  # 42 produits metadata
 # ============================================================
 TYPESENSE_HOST = "localhost"
 TYPESENSE_PORT = "8108"
-TYPESENSE_API_KEY = "hp_poc_2026"
+TYPESENSE_API_KEY = os.environ["TS_API_KEY"]  # obligatoire
 COLLECTION_NAME = "produits_hellopro_cam"
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 

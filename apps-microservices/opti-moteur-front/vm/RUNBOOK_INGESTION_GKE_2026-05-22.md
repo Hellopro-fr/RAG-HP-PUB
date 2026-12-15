@@ -60,8 +60,8 @@ Si timeout → joindre Tafita (firewall VPC GCP).
 
 ### B. SYNC_TOKEN
 
-Le token est défini dans l'env du pod GKE. Par défaut : `hp_sync_2026_04_30_xZ7q`.
-À vérifier avec Tafita s'il a été changé en prod.
+Le jeton est défini dans l'environnement du pod GKE (variable `SYNC_TOKEN`, sans valeur
+par défaut) : le demander à l'équipe qui gère le déploiement.
 
 ```bash
 # Si different, exporter avant de lancer le script

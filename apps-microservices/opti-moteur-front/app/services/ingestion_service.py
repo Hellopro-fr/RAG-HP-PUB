@@ -1,7 +1,7 @@
 """
 Service d'ingestion streaming Milvus -> Typesense, par categorie.
 Pour chaque categorie :
-  1. Query Milvus (filtre categorie + etat/affichage optionnel)
+  1. Query Milvus (filtre categorie + source BO + etat/affichage optionnel)
   2. Transforme les rows en docs Typesense
   3. Push en batch d'upsert (par defaut 1000)
 
@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from app.core.credentials import settings
 from app.core.milvus_connector import milvus
 from app.core.typesense_client import typesense_client
+from app.utils.milvus_filters import and_expr, first_image
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ def _row_to_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         "date_maj":        row.get("date_maj") or "",
         "chunk_number":    int(row.get("chunk_number", 0) or 0),
         "total_chunks":    int(row.get("total_chunks", 1) or 1),
-        "url_images":      row.get("url_images") or "",  # 2026-05-07
+        "url_images":      first_image(row.get("url_images")),  # 2026-05-07 ; 1er chemin seul (2026-11-30)
         "embedding":       list(row["embedding"]),
     }
     ph = _parse_price(row.get("prix_ht"))
@@ -124,11 +125,9 @@ async def ingest_by_category(
     # Ensure Typesense collection exists
     typesense_client.create_collection_if_missing(ts_collection)
 
-    # Build Milvus expression
+    # Build Milvus expression (BO seulement : cf app/utils/milvus_filters.py)
     safe_cat = categorie.replace('"', '')
-    expr = f'categorie == "{safe_cat}"'
-    if extra_filter:
-        expr = f'({expr}) and ({extra_filter})'
+    expr = and_expr(f'categorie == "{safe_cat}"', settings.MILVUS_SOURCE_FILTER, extra_filter)
 
     # Query Milvus (async wrap)
     t_start = time.time()

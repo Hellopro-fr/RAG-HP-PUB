@@ -48,6 +48,13 @@ BM25 sur des tokens fortuits (ex: "18V" qui matche des batteries pour requete
 - Settings via `pydantic_settings.BaseSettings` et `.env` file.
 - Env vars Milvus : `ZILLIZ_URI`, `ZILLIZ_PORT`, `ZILLIZ_USER`, `ZILLIZ_PASSWORD`
   (meme que `api-rest-milvus`, `database-recherche-service`, etc).
+- Secrets `TYPESENSE_API_KEY`, `ADMIN_TOKEN`, `SYNC_TOKEN` : variables d'environnement
+  obligatoires, jamais de valeur par defaut dans le code ni dans la doc (le service
+  refuse de demarrer sans elles ; jetons de 16 caracteres minimum).
+  `ADMIN_TOKEN` = en-tete `X-Admin-Token`, exige sur toutes les routes `/admin` et
+  `/ingest` sauf `GET /admin/compute-idf/status` (`app/core/security.py`, test
+  `tests/test_security.py` qui echoue si une route est ajoutee sans protection).
+  `SYNC_TOKEN` = en-tete `X-Sync-Token` des routes `/sync`.
 - Singleton pattern pour les connecteurs (comme `milvus_connector` dans
   graph-rag-milvus-service).
 - Async I/O via `asyncio.to_thread` pour wrap le pymilvus sync.
@@ -340,7 +347,7 @@ Le dict IDF doit etre regenere apres :
 ```bash
 # Trigger en background (~2-5 min, retour immediat)
 curl -X POST "https://api.hellopro.eu/optimoteur-service/admin/compute-idf" \
-  -H "X-Admin-Token: hp_admin_2026_05_22_xZ7q" \
+  -H "X-Admin-Token: $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{}'
 # -> {"status":"started","collection":"produits_prod","note":"..."}
@@ -388,9 +395,11 @@ Si `GCS_IDF_BUCKET` est vide, persistance desactivee, fallback fichier local.
 - Appelle 5x `/admin/reload-idf` pour propager aux differents pods via LB
 - Logge le resultat (status + duree + nb pods reloaded)
 
-Configurer cron Ecritel :
+Cote Ecritel, les jetons (`?token=` de la page, `X-Admin-Token` du service) sont lus
+dans un fichier de configuration hors du code (voir l'en-tete du script). Lancement
+conseille en ligne de commande, sans jeton dans l'URL :
 ```
-0 4 * * 0 wget -qO- "https://script.hellopro.fr/script/typesense/compute_idf_weekly.php?token=hp_idfcron_2026_05_22_xZ7q"
+php script/typesense/compute_idf_weekly.php
 ```
 
 ### CLI (toujours dispo, via kubectl exec sur le pod)
@@ -401,6 +410,49 @@ POD=$(kubectl get pod -l app=opti-moteur-front -o jsonpath='{.items[0].metadata.
 kubectl exec -it $POD -- python scripts/compute_idf.py
 kubectl rollout restart deployment opti-moteur-front
 ```
+
+## Alimentation Milvus -> Typesense : BO seulement, date_ajout (2026-11-30)
+
+- **Typesense n'indexe que les produits BO** (`MILVUS_SOURCE_FILTER`, defaut
+  `source == "BO"` ; `SOURCE_FILTER` dans les scripts `vm/`). `produits_3`
+  contient aussi les fiches scrapees (`SITEWEB`) dont les `id_produit` recouvrent
+  ceux du BO : l'id doc `{id_produit}_{chunk}` ne porte pas la source, une fiche
+  scrapee ecrase le produit BO de meme id. Le filtre vaut aussi pour le calcul
+  des orphelins.
+- **Nouveautes et MAJ reperees par `date_ajout` OU `date_maj`** : jusqu'au
+  correctif common-utils (A775), `insert_produits()` remettait `date_maj` a None
+  et `date_ajout` a "maintenant" a chaque ecriture (100 % des `date_maj` vides
+  au 30/11/2026). Depuis, une MAJ garde la `date_ajout` d'origine et pose
+  `date_maj` : les deux termes du filtre sont necessaires. Lignes ecrites avant
+  le correctif : `date_maj` reste vide. `since` est recule de
+  `SYNC_SINCE_MARGIN_HOURS` (12 h).
+- **Purge des orphelins plafonnee** (`SYNC_MAX_ORPHAN_DELETE`, 50 000) : au-dela,
+  rien n'est supprime et `ts_orphans_skipped` le signale (mail du cron).
+- `max_orphan_delete=0` sur `/sync/incremental` = compter les orphelins sans
+  rien supprimer.
+- Typesense tourne sur GKE, joignable seulement via ce service (ou depuis le
+  cluster). Deploiement GKE = branche `prod` uniquement
+  (`.github/workflows/deploy-gke-opti-moteur-front.yml` : push sur prod ->
+  approbation `production` -> build, set image, rollout) ; un merge dans
+  `features/poc` ne deploie rien. Nettoyage sur place de `produits_prod` (pas de
+  nouvelle collection, decision du 30/11/2026) : `REINDEX_BO_ONLY.md`.
+- Fonctions pures : `app/utils/milvus_filters.py` (tests `tests/test_milvus_filters.py`,
+  `tests/test_sync_service.py`).
+- **Purge des fiches scrapees : `POST /sync/purge-scrapes`** (`app/services/purge_service.py`,
+  tests `tests/test_purge_service.py`, header `X-Sync-Token`). Classe chaque doc
+  Typesense d'apres les ids Milvus BO et SITEWEB : `compter` (rien ne change),
+  `supprimer` (ids SITEWEB absents du BO ; `plafond` obligatoire, refus 409 si
+  la lecture Milvus BO n'atteint pas 99,5 % du `count(*)`), `reecrire` (ids en
+  collision : upsert de la version BO, curseur `apres_id`), `rattraper` (meme
+  upsert pour les produits BO absents de Typesense, ou tous avec
+  `perimetre=tous` ; `echantillon` renvoie des ids absents a controler dans la
+  base du site). Sans etat : chaque
+  appel recalcule tout et traite au plus `lot` elements ; un script en ligne de
+  commande cote Ecritel enchaine les lots.
+- **Routes longues en `def`, pas `async def`** (`/sync/incremental`,
+  `/sync/purge-scrapes`) : FastAPI les execute dans son pool de threads. En
+  `async def`, le travail bloquant gelait la boucle du pod (recherches et sondes
+  de sante) pendant toute la synchro.
 
 ## Rollback Milvus (procedure d'urgence)
 

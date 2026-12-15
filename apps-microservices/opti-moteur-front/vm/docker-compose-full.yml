@@ -8,7 +8,7 @@ services:
       - ./typesense-data-full:/data
     command: >-
       --data-dir /data
-      --api-key=hp_poc_2026
+      --api-key=${TS_API_KEY:?}
       --enable-cors
     restart: unless-stopped
     mem_limit: 32g           # cap dur : Typesense ne mangera jamais plus

@@ -11,6 +11,8 @@ QC pipeline step 7 (final) -- generates product characterizations via LLM for a 
   `caracterisation_produit.py`). `google-genai` et `openai` sont installés mais ce chemin-là
   n'est plus utilisé pour la caractérisation — mesuré sur 30 jours : 46 707 appels DeepSeek
   (`type_ia=2`, `id_process=30`), zéro appel Gemini depuis ce service.
+- LLM (test, caractérisation BO par lots) : **Claude Haiku 5.5** via Message Batches
+  (`anthropic==0.116.0`, `caracterisation_produit_batch.py`) — voir la section dédiée.
 - Pydantic Settings, tenacity (retry), requests
 
 ## Build / Run
@@ -33,12 +35,15 @@ QC-caracterisation/
   app/
     core/
       caracterisation_produit.py   # business logic (CaracterisationProduitGenerator)
+      caracterisation_produit_batch.py  # caractérisation BO par lots Claude (test)
       api_client.py                # HelloPro API client
       credentials.py               # pydantic-settings config
       ConnexionManager.py
       utils.py
     messaging/
       consumer.py                  # listens on qc.step7.start
+      consumer_bo.py               # listens on qc.caracterisation_bo.start
+      consumer_batch_bo.py         # listens on qc.caracterisation_batch_bo.start + .suivi (lots Claude)
       publisher.py                 # publishes to qc.complete
     schemas/
       question_caracteristique.py  # RequestProcessus model
@@ -46,20 +51,30 @@ QC-caracterisation/
 
 ## Messaging
 
-| Direction | Exchange              | Routing Key      | Queue                       |
-|-----------|-----------------------|------------------|-----------------------------|
-| Consumes  | qc_pipeline_exchange  | qc.step7.start   | qc_caracterisation_queue    |
-| Publishes | qc_pipeline_exchange  | qc.complete      | --                          |
+| Direction | Exchange              | Routing Key                        | Queue                              |
+|-----------|-----------------------|------------------------------------|------------------------------------|
+| Consumes  | qc_pipeline_exchange  | qc.step7.start                     | qc_caracterisation_queue           |
+| Consumes  | qc_pipeline_exchange  | qc.caracterisation_bo.start        | qc_caracterisation_bo_queue        |
+| Consumes  | qc_pipeline_exchange  | qc.caracterisation_batch_bo.start  | qc_caracterisation_batch_bo_queue  |
+| Consumes  | qc_pipeline_exchange  | qc.caracterisation_batch_bo.suivi  | qc_caracterisation_batch_bo_suivi_queue |
+| Publishes | (default)             | --                                 | qc_caracterisation_batch_bo_suivi_attente |
+| Publishes | qc_pipeline_exchange  | qc.complete                        | --                                 |
 
-- Retry: `qc_retry_exchange` / `qc_caracterisation_queue_retry` (TTL 30s)
-- DLQ: `qc_dead_letter_exchange` / `qc_caracterisation_queue_dlq`
-- Max retries: 3, concurrency controlled via `settings.MAX_CONCURRENCY`
+- Retry: `qc_retry_exchange` / `<queue>_retry` (TTL 30s)
+- DLQ: `qc_dead_letter_exchange` / `<queue>_dlq`
+- Max retries: 3, concurrency controlled via `settings.MAX_CONCURRENCY` (consumer batch :
+  `CLAUDE_BATCH_PREFETCH` catégories, 2 suivis à la fois)
+- La file batch n'a de consumer que si `CLAUDE_BATCH_ENABLED` est vrai et `ANTHROPIC_API_KEY`
+  renseignée (`main.py`).
+- `qc_caracterisation_batch_bo_suivi_attente` n'a pas de consumer : chaque message y expire après
+  son délai (`expiration`), puis revient par dead-letter dans la file de suivi.
 
 ## Fenêtre tarifaire DeepSeek (heures creuses)
 
 DeepSeek facture les heures pleines **au double** depuis le 16-08-2026, avec des bornes
-fixées **en UTC** : `01:00-04:00` et `06:00-10:00`. Les deux consumers **se détachent de
-leur file** pendant ces fenêtres, puis reprennent.
+fixées **en UTC** : `01:00-04:00` et `06:00-10:00`. Les deux consumers DeepSeek (step 7 et
+BO) **se détachent de leur file** pendant ces fenêtres, puis reprennent. Le consumer des lots
+Claude (`consumer_batch_bo.py`) n'a pas cette garde : le tarif des lots ne dépend pas de l'heure.
 
 Le module vit dans **`libs/common-utils/src/common_utils/autres/fenetre_tarifaire.py`**
 depuis le 20-08-2026 : il était local à ce service (`app/core/`), et trois autres en ont
@@ -159,10 +174,66 @@ Deux garde-fous à ne pas retirer :
   stubbé. Un `MagicMock` est vrai en contexte booléen, donc une garde stubbée se croirait
   en heure pleine à toute heure et tous les tests de la boucle passeraient sur du vide.
 
+## Caractérisation produit BO par lots Claude (phase de test)
+
+Comparer Claude Haiku 5.5 (Message Batches, -50 %) à DeepSeek sur des produits déjà
+caractérisés : les résultats vont en **JSON sur le BO**, jamais dans `_cpb`, `_cvpb`, `_hcpb`
+ni `process_status_ia`.
+
+- **Entrée** : api-ingestion, service `caracterisation_batch_bo` -> routing key
+  `qc.caracterisation_batch_bo.start`, message `{"id_categorie", "source": "bo", "is_reset"}`.
+  `is_reset` est ignoré (aucun reset).
+- **Préparation** (`CaracterisationProduitBatch._preparer`, lectures seules) :
+  `category/info/get`, `utils.get_prompt("100")`, `_charger_jeu`, puis
+  `caracterisation/produits_bo/get` avec `"test": 1` (le BO renvoie 5 produits à la plus
+  longue description + 5 au hasard parmi les déjà caractérisés). Aucun appel `process/*`.
+- **Requête par produit** : le prompt de DeepSeek (`_construire_prompt`), sans message système
+  ni `temperature` ; `output_config.effort`, réflexion adaptative par défaut ;
+  `custom_id = c{id_categorie}_p{id_produit}`.
+- **Fichiers de lot** (`repartir`) : catégorie entière ajoutée au fichier ouvert ; au-delà de
+  `CLAUDE_BATCH_MAX_REQUESTS` le fichier part au maximum et le reste ouvre le suivant ; dès
+  `CLAUDE_BATCH_MIN_REQUESTS` il part ; sinon il part après `CLAUDE_BATCH_IDLE_SECONDS` sans
+  ajout. Au plus `CLAUDE_BATCH_MAX_IN_FLIGHT` lots en cours chez Anthropic, comptés sur les
+  manifestes `envoye` du BO (`manifest_list`), tous pods confondus : un lot de plus par pod est
+  possible quand plusieurs pods créent au même instant.
+- **Acquittement** : le message d'une catégorie est acquitté quand tous ses produits sont partis
+  (lot créé). Échec de création : retry 30 s x3 puis DLQ et mail. Création jamais rejouée par le
+  SDK (`max_retries=0`) ; toute erreur de création, même réseau ou 5xx, compte comme un échec
+  (un lot créé quand même est payé en double, aucune catégorie n'est perdue). Un message relivré
+  pour une catégorie en attente, ou partie depuis moins de 30 min sur le même pod, ne relance pas
+  de tirage. `x-consumer-timeout` de la file : 25 h (un message peut attendre la fin d'un lot en
+  cours avant d'avoir une place).
+- **Suivi** : chaque lot créé publie un message de suivi (manifeste + avancement) dans la file
+  d'attente ; il revient dans `qc_caracterisation_batch_bo_suivi_queue` après
+  `CLAUDE_BATCH_POLL_SECONDS`, où n'importe quel pod le traite, puis le republie tant que le lot
+  n'est pas fini. Rien n'est gardé en mémoire : plusieurs pods peuvent tourner ensemble, un pod
+  arrêté ne perd aucun lot. 20 erreurs de suivi de suite : `echec_suivi` et mail.
+- **Manifeste** sur le BO (`caracterisation/produit_bo_batch_test/manifest_save`), écrit AVANT la
+  création : `preparation` -> `envoye` -> `fini` (lot terminé chez Anthropic, hors plafond) ->
+  `termine`, ou `echec_creation`, `echec_enregistrement`, `echec_suivi`, `suivi_non_publie`
+  (lot créé dont le suivi n'a pas pu être publié : mail, résultats à récupérer à la main).
+- **Résultats** : une sauvegarde par catégorie et par lot (`produit_bo_batch_test/save`) avec,
+  par produit, le statut (`ok`, `coupee`, `refus`, `expiree`, `erreur`, `json_illisible` — dont
+  NaN / Infinity —, `reponse_non_liste`...), les caractéristiques post-traitées
+  (`_analyser_reponse` + `_post_traiter`), l'usage et le coût au tarif lot. Une sauvegarde en
+  échec est retentée au suivi suivant pour les seules catégories manquantes, 10 fois au plus
+  (puis `echec_enregistrement` et mail). Pas de relance des requêtes non abouties ; un seul mail
+  d'anomalies par lot.
+- **Mails** : `caracterisation/mail/error` avec `"test": 1` (le BO n'y met pas à jour le statut
+  PSI), message préfixé `[TEST lot Haiku]`. Pas de mail de succès (étape 15).
+
+Réglages (`credentials.py`, valeurs du test) : `CLAUDE_BATCH_ENABLED=true`,
+`ANTHROPIC_API_KEY=""` (env, posée par DevSecOps), `CLAUDE_BATCH_MODEL=claude-haiku-5-5`,
+`CLAUDE_BATCH_EFFORT=medium`, `CLAUDE_BATCH_MAX_TOKENS=24000`, `CLAUDE_BATCH_MIN_REQUESTS=50`,
+`CLAUDE_BATCH_MAX_REQUESTS=100` (500 / 1000 après le test), `CLAUDE_BATCH_MAX_IN_FLIGHT=10`,
+`CLAUDE_BATCH_IDLE_SECONDS=120`, `CLAUDE_BATCH_POLL_SECONDS=60`, `CLAUDE_BATCH_CACHE_TTL=""`,
+`CLAUDE_BATCH_PREFETCH=10` (au moins 2 x MIN / 10 : 100 avec 500 / 1000).
+
 ## Dependencies on Other Services
 
 - **Upstream**: QC-equivalence (step 6) publishes to `qc.step7.start`
 - **HelloPro API**: REST calls via `HelloProAPIClient`
+- **Anthropic API** (Message Batches) : consumer batch seulement, clé `ANTHROPIC_API_KEY`
 - **RabbitMQ**: required infrastructure
 - **common-utils**: DLQPropertiesAsync, shared utilities
 

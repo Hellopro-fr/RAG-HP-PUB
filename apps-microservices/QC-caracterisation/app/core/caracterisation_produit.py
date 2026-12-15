@@ -344,6 +344,60 @@ class CaracterisationProduitGenerator:
                 cleaned.append(item)
         return cleaned
 
+    def _construire_prompt(
+        self,
+        contenu_prompt: str,
+        caracteristiques_for_llm: List[Dict[str, Any]],
+        nom_rubrique: str,
+        description_categorie: str,
+        titre_produit: str,
+        description_produit: str
+    ) -> str:
+        """
+        Construit le prompt de caractérisation d'un produit à partir du contenu du prompt.
+        L'ordre des remplacements est conservé : le texte produit est remplacé en dernier.
+
+        Returns:
+            Le prompt prêt à envoyer au LLM
+        """
+        json_caracteristique = utils.to_json_string(caracteristiques_for_llm)
+
+        prompt_text = contenu_prompt
+        prompt_text = prompt_text.replace("{JEU_CARACTERISTIQUE}", json_caracteristique)
+        prompt_text = prompt_text.replace("{CATEGORIE}", nom_rubrique)
+        prompt_text = prompt_text.replace("{DESCRIPTIF_CATEGORIE}", description_categorie)
+        prompt_text = prompt_text.replace("{TITRE_DESCRIPTION}", f"{titre_produit} {description_produit}")
+        return prompt_text
+
+    def _analyser_reponse(self, response_text: str) -> Any:
+        """
+        Extrait les caractéristiques d'une réponse LLM de caractérisation.
+
+        Returns:
+            La liste extraite ([] pour une réponse vide « [] »). Peut aussi renvoyer autre
+            chose qu'une liste d'objets : un objet (dict) pour un tableau coupé dont seul le
+            premier objet est lisible, une chaîne ou une liste de scalaires. Comportement
+            conservé tel quel.
+
+        Raises:
+            Exception si aucun JSON exploitable n'est trouvé ; TypeError pour un nombre
+            non nul ou true seul (len() impossible).
+        """
+        json_data = utils.extract_json_from_text(response_text)
+
+        # Si réponse vide "[]", c'est valide
+        if json_data is None and re.sub(r'[^\[\]]', '', response_text) == "[]":
+            return []
+
+        # si json_data est vide et non un array vide, c'est une erreur
+        if not json_data and json_data != []:
+            self._log("ERREUR: Impossible d'extraire le JSON")
+            raise Exception("Impossible d'extraire le JSON de la réponse")
+
+        self._log(f"Caractéristiques extraites: {len(json_data)}")
+
+        return json_data
+
     async def caracterise_produit(
         self,
         id_categorie: str,
@@ -368,14 +422,14 @@ class CaracterisationProduitGenerator:
 
         
         # Préparer le prompt
-        json_caracteristique = utils.to_json_string(caracteristiques_for_llm)
-
-        
-        prompt_text = prompt_config["contenu_prompt"]
-        prompt_text = prompt_text.replace("{JEU_CARACTERISTIQUE}", json_caracteristique)
-        prompt_text = prompt_text.replace("{CATEGORIE}", nom_rubrique)
-        prompt_text = prompt_text.replace("{DESCRIPTIF_CATEGORIE}", description_categorie)
-        prompt_text = prompt_text.replace("{TITRE_DESCRIPTION}", f"{titre_produit} {description_produit}")
+        prompt_text = self._construire_prompt(
+            prompt_config["contenu_prompt"],
+            caracteristiques_for_llm,
+            nom_rubrique,
+            description_categorie,
+            titre_produit,
+            description_produit
+        )
         
         self._log(f"Prompt: {prompt_text[:200]}...")
         
@@ -392,6 +446,7 @@ class CaracterisationProduitGenerator:
                 model=self.DEEPSEEK_MODEL,
                 input_token=response_obj.usage.prompt_tokens,
                 output_token=response_obj.usage.completion_tokens,
+                cache_hit_token=getattr(response_obj.usage, "prompt_cache_hit_tokens", 0) or 0,
                 id_process=self.ID_PROCESS,
                 origine="qc-caracterisation",
                 etat=1 if "code" not in result else 2,
@@ -408,20 +463,7 @@ class CaracterisationProduitGenerator:
         response_text = result.get("content", "").strip()
         self._log(f"Réponse LLM: {response_text}...")
         
-        json_data = utils.extract_json_from_text(response_text)
-        
-        # Si réponse vide "[]", c'est valide
-        if json_data is None and re.sub(r'[^\[\]]', '', response_text) == "[]":
-            return []
-        
-        # si json_data est vide et non un array vide, c'est une erreur
-        if not json_data and json_data != []:
-            self._log("ERREUR: Impossible d'extraire le JSON")
-            raise Exception("Impossible d'extraire le JSON de la réponse")
-        
-        self._log(f"Caractéristiques extraites: {len(json_data)}")
-        
-        return json_data
+        return self._analyser_reponse(response_text)
 
     async def repasse_caracterisation(
         self,
@@ -472,6 +514,7 @@ class CaracterisationProduitGenerator:
                 model=self.DEEPSEEK_MODEL,
                 input_token=response_obj.usage.prompt_tokens,
                 output_token=response_obj.usage.completion_tokens,
+                cache_hit_token=getattr(response_obj.usage, "prompt_cache_hit_tokens", 0) or 0,
                 id_process=self.ID_PROCESS,
                 origine="qc-caracterisation-repasse",
                 etat=1 if "code" not in result else 2,
@@ -652,6 +695,69 @@ class CaracterisationProduitGenerator:
         
         return result, has_changed
 
+    async def _post_traiter(
+        self,
+        produit_caract: List[Dict[str, Any]],
+        jeu_carac_dict: Dict[Any, Dict],
+        id_categorie: str
+    ) -> List[Dict[str, Any]]:
+        """
+        Post-traitement d'une caractérisation produit, sans appel LLM : retire les
+        valeurs nulles, corrige les IDs incohérents et vérifie les valeurs textuelles
+        (caracteristique/new-value/get appelé au plus une fois).
+
+        Returns:
+            Liste des caractéristiques corrigée
+        """
+        # Nettoyer les valeurs nulles
+        produit_caract = self._clean_null_values(produit_caract)
+
+        # Restaurer les IDs base avant vérification
+        # produit_caract = self._restore_base_ids(produit_caract, id_mapping)
+
+        # Vérifier et corriger les IDs incohérents
+        verif_result = self._verify_caracteristiques_ids(jeu_carac_dict, produit_caract)
+        produit_caract = verif_result['produit_caract']
+
+        if verif_result['has_change']:
+            self._log("IDs corrigés après vérification")
+
+        # Étape 2: Repasse LLM — DÉSACTIVÉE avec DeepSeek v4-pro (une seule passe suffit).
+        # Conservée en commentaire pour garder la trace de son utilisation et pouvoir
+        # la réactiver si un modèle moins performant est réutilisé.
+        # La méthode repasse_caracterisation() reste définie dans la classe.
+        # _post_traiter sert aussi au chemin par lots, qui doit rester sans appel LLM :
+        # une repasse réactivée se place dans _process_single_product (chemin DeepSeek).
+        if produit_caract:
+            # # Construire le référentiel pour la repasse
+            # carac_referentiel = []
+            # for item in produit_caract:
+            #     id_carac = item.get('id_caracteristique')
+            #     if id_carac in jeu_carac_dict:
+            #         carac_referentiel.append(jeu_carac_dict[id_carac])
+            #
+            # if carac_referentiel:
+            #     produit_caract = await self.repasse_caracterisation(
+            #         id_categorie,
+            #         nom_rubrique,
+            #         titre_produit,
+            #         description_produit,
+            #         produit_caract,
+            #         carac_referentiel
+            #     )
+
+            # Vérification des caractéristiques textuelles (garde-fou conservé)
+            produit_caract, verif_changed = await self._verify_textual_values(
+                produit_caract,
+                jeu_carac_dict,
+                id_categorie
+            )
+
+            if verif_changed:
+                self._log("Caractéristiques textuelles corrigées après vérification")
+
+        return produit_caract
+
     async def _process_single_product(
         self,
         semaphore: asyncio.Semaphore,
@@ -705,50 +811,8 @@ class CaracterisationProduitGenerator:
                     self._log(f"Caractérisation échouée pour produit {id_produit}")
                     raise Exception(f"Caractérisation échouée pour produit {id_produit}")
                 
-                # Nettoyer les valeurs nulles
-                produit_caract = self._clean_null_values(produit_caract)
-                
-                # Restaurer les IDs base avant vérification
-                # produit_caract = self._restore_base_ids(produit_caract, id_mapping)
-                
-                # Vérifier et corriger les IDs incohérents
-                verif_result = self._verify_caracteristiques_ids(jeu_carac_dict, produit_caract)
-                produit_caract = verif_result['produit_caract']
-                
-                if verif_result['has_change']:
-                    self._log("IDs corrigés après vérification")
-                
-                # Étape 2: Repasse LLM — DÉSACTIVÉE avec DeepSeek v4-pro (une seule passe suffit).
-                # Conservée en commentaire pour garder la trace de son utilisation et pouvoir
-                # la réactiver si un modèle moins performant est réutilisé.
-                # La méthode repasse_caracterisation() reste définie dans la classe.
-                if produit_caract:
-                    # # Construire le référentiel pour la repasse
-                    # carac_referentiel = []
-                    # for item in produit_caract:
-                    #     id_carac = item.get('id_caracteristique')
-                    #     if id_carac in jeu_carac_dict:
-                    #         carac_referentiel.append(jeu_carac_dict[id_carac])
-                    #
-                    # if carac_referentiel:
-                    #     produit_caract = await self.repasse_caracterisation(
-                    #         id_categorie,
-                    #         nom_rubrique,
-                    #         titre_produit,
-                    #         description_produit,
-                    #         produit_caract,
-                    #         carac_referentiel
-                    #     )
-
-                    # Vérification des caractéristiques textuelles (garde-fou conservé)
-                    produit_caract, verif_changed = await self._verify_textual_values(
-                        produit_caract,
-                        jeu_carac_dict,
-                        id_categorie
-                    )
-
-                    if verif_changed:
-                        self._log("Caractéristiques textuelles corrigées après vérification")
+                # Nettoyage et vérifications sans LLM (valeurs nulles, IDs, valeurs textuelles)
+                produit_caract = await self._post_traiter(produit_caract, jeu_carac_dict, id_categorie)
                 
                 # Sauvegarder le résultat
                 res_carac_produit = await self.api_client.post(
@@ -1050,6 +1114,30 @@ class CaracterisationProduitGenerator:
             status="completed"
         )
     
+    async def _charger_jeu(
+        self,
+        id_categorie: str
+    ) -> Tuple[List[Dict[str, Any]], Dict[Any, Dict]]:
+        """
+        Charge le jeu de caractéristiques final d'une catégorie et le prépare pour le LLM.
+
+        Returns:
+            Tuple (caracteristiques_for_llm, jeu_carac_dict) : la liste nettoyée pour le
+            prompt et le dictionnaire {id_caracteristique: caractéristique} des mêmes objets
+
+        Raises:
+            Exception si le jeu est introuvable ou vide
+        """
+        jeu_caracteristique = await self.api_client.post(
+            "caracteristique", "final", "get", {"id_categorie": id_categorie}
+        )
+        if not jeu_caracteristique:
+            raise Exception("Jeu de caractéristiques non trouvé")
+
+        caracteristiques_cleaned = self._clean_caracteristiques_for_prompt(jeu_caracteristique)
+        jeu_carac_dict = {carac.get('id_caracteristique'): carac for carac in caracteristiques_cleaned}
+        return caracteristiques_cleaned, jeu_carac_dict
+
     async def generate_all_caracterisations_bo(
         self,
         request: RequestProcessus
@@ -1120,15 +1208,7 @@ class CaracterisationProduitGenerator:
             process_data = {}
 
         # Jeu de caractéristiques (référentiel commun)
-        jeu_caracteristique = await self.api_client.post(
-            "caracteristique", "final", "get", {"id_categorie": id_categorie}
-        )
-        if not jeu_caracteristique:
-            raise Exception("Jeu de caractéristiques non trouvé")
-
-        caracteristiques_cleaned = self._clean_caracteristiques_for_prompt(jeu_caracteristique)
-        caracteristiques_for_llm = caracteristiques_cleaned
-        jeu_carac_dict = {carac.get('id_caracteristique'): carac for carac in caracteristiques_cleaned}
+        caracteristiques_for_llm, jeu_carac_dict = await self._charger_jeu(id_categorie)
 
         # Produits BO à caractériser (source produit_front)
         produits = await self.api_client.post(

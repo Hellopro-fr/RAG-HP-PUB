@@ -9,3 +9,4 @@ googleapis-common-protos
 aio-pika
 prometheus-client
 waitress
+pymilvus
