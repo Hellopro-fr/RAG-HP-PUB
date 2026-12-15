@@ -2261,11 +2261,18 @@ class CrawlerManager:
                     # A780 task 6: pending local copy first, else GCS through the daemon.
                     archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
                     await self._extract_run_tar(archive_tar, cache_dir, run_id)
-                    self._sweep_html_run_cache(keep=cache_dir)
+                    # Minor 11 : le balayage (rmtree de milliers de fichiers) quitte la boucle d'événements.
+                    await anyio.to_thread.run_sync(self._sweep_html_run_cache, cache_dir)
             finally:
                 if downloaded:
                     self.cleanup_temp_download(tar_name)
                 await self._release_ownership_lock(lock_key, lock_value)
+        # Minor 11 : le TTL compte depuis la DERNIÈRE lecture — un balayage déclenché par l'extraction
+        # d'un autre run ne retire pas un run en cours de lecture (au mieux : une OSError n'interrompt rien).
+        try:
+            os.utime(cache_dir, None)
+        except OSError:
+            pass
         dataset_dir = self._dataset_dir_for_job(
             {"storage_path": cache_dir, "domain": job_info.get("domain")}
         )

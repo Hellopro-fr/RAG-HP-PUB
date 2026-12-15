@@ -304,3 +304,57 @@ def test_old_extracted_runs_are_swept(env):
     assert env["client"].post(f"/html/7/{R_OLD}", json={"urls": [URL_A]}).status_code == 200
     assert not stale.exists()
     assert (env["results"] / "html_runs" / f"7__run__{R_OLD}" / ".complete").is_file()
+
+
+# --- Minor 11 : le TTL compte depuis la DERNIÈRE lecture, le balayage quitte la boucle ---
+
+R_STALE = "20261101T000000Z-dddddddd"
+
+
+def _extracted_run(env, run_id, age_seconds):
+    """Run déjà extrait (marqueur .complete + dataset) dont le dossier a le mtime donné."""
+    path = env["results"] / "html_runs" / f"7__run__{run_id}"
+    _write_dataset(path, [(URL_A, f"<html>{run_id}</html>")])
+    (path / ".complete").write_text(run_id, encoding="utf-8")
+    old = time.time() - age_seconds
+    os.utime(str(path), (old, old))
+    return path
+
+
+def test_run_read_just_before_the_sweep_is_not_removed(env):
+    """Dossier au mtime de 2 jours mais lu (servi depuis le cache) juste avant le balayage
+    déclenché par l'extraction d'un AUTRE run : il reste, son TTL repart de la lecture."""
+    stale = _extracted_run(env, R_STALE, 2 * 24 * 3600)
+    unread = _extracted_run(env, "20261102T000000Z-eeeeeeee", 2 * 24 * 3600)
+    assert env["client"].post(f"/html/7/{R_STALE}", json={"urls": [URL_A]}).status_code == 200
+    tar = env["archives"] / f"7__run__{R_OLD}.tar.gz"
+    _write_run_tar(env["tmp"], tar, [(URL_A, "<html>OLD</html>")])
+    assert env["client"].post(f"/html/7/{R_OLD}", json={"urls": [URL_A]}).status_code == 200
+    assert stale.exists()
+    assert not unread.exists()
+
+
+def test_cached_run_read_survives_a_failing_mtime_refresh(env, monkeypatch):
+    _extracted_run(env, R_STALE, 3600)
+
+    def _boom(*args, **kwargs):
+        raise OSError("read-only fs (test)")
+
+    monkeypatch.setattr("app.core.crawler_manager.os.utime", _boom)
+    assert env["client"].post(f"/html/7/{R_STALE}", json={"urls": [URL_A]}).status_code == 200
+
+
+def test_sweep_runs_off_the_event_loop(env, monkeypatch):
+    import anyio.to_thread
+    real = anyio.to_thread.run_sync
+    seen = []
+
+    async def _spy(func, *args, **kwargs):
+        seen.append(getattr(func, "__name__", repr(func)))
+        return await real(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", _spy)
+    tar = env["archives"] / f"7__run__{R_OLD}.tar.gz"
+    _write_run_tar(env["tmp"], tar, [(URL_A, "<html>OLD</html>")])
+    assert env["client"].post(f"/html/7/{R_OLD}", json={"urls": [URL_A]}).status_code == 200
+    assert "_sweep_html_run_cache" in seen
