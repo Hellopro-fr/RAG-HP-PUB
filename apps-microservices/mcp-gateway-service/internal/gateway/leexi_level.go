@@ -153,7 +153,8 @@ func (sg *ScopedGateway) findLeexiUser(ctx context.Context, email string) *leexi
 	return user
 }
 
-// ProtectedGroupLookup abstracts repository.UserGroupRepo. Members returns
+// ProtectedGroupLookup has no implementation wired in app.go: F3 rework TODO 3
+// replaces it with the account-service groups. Members returns
 // lower-cased emails and an error for an unknown group.
 type ProtectedGroupLookup interface {
 	ProtectedGroup(serverID string) (string, bool, error)

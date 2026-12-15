@@ -9,6 +9,50 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// migratedModels lists every model Connect auto-migrates. The database is
+// shared with account-service-backend: never add a model on one of its tables
+// (user_groups, user_group_members), AutoMigrate would alter it.
+var migratedModels = []any{
+	&MCPServer{},
+	&ServerTool{},
+	&ServerResource{},
+	&ServerPrompt{},
+	&PromptArgument{},
+	&ServerTag{},
+	&ScopeToken{},
+	&ScopeTokenServer{},
+	&ScopeTokenTool{},
+	&OAuth2Client{},
+	&OAuth2ClientServer{},
+	&OAuth2ClientTool{},
+	&OAuth2AuthorizationCode{},
+	&OAuth2RefreshToken{},
+	&OAuth2Consent{},
+	&GatewayUser{},
+	&AuditLog{},
+	&InstallExecutor{},
+	&InstallConfig{},
+	&UserGoogleToken{},
+	&Template{},
+	&TemplateInstance{},
+	&LLMInstruction{},
+	&LLMInstructionRow{},
+	&LLMInstructionRowServer{},
+	&ScopeTokenInstruction{},
+	&OAuth2ClientInstruction{},
+	&BDDUsedTable{},
+	&BDDUsedField{},
+	&BDDMeta{},
+	&ScopeTokenBDDTable{},
+	&OAuth2ClientBDDTable{},
+	&ServerAuthorization{},
+	&ServerAccessLevel{},
+	&ServerGroupLevel{},
+	&ZohoImport{},
+	&ZohoImportTool{},
+	&SSOSession{},
+}
+
 // Connect opens a GORM connection to MySQL and auto-migrates all models.
 func Connect(dsn string) (*gorm.DB, error) {
 	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
@@ -27,48 +71,7 @@ func Connect(dsn string) (*gorm.DB, error) {
 
 	log.Println("[db] connected to MySQL")
 
-	if err := db.AutoMigrate(
-		&MCPServer{},
-		&ServerTool{},
-		&ServerResource{},
-		&ServerPrompt{},
-		&PromptArgument{},
-		&ServerTag{},
-		&ScopeToken{},
-		&ScopeTokenServer{},
-		&ScopeTokenTool{},
-		&OAuth2Client{},
-		&OAuth2ClientServer{},
-		&OAuth2ClientTool{},
-		&OAuth2AuthorizationCode{},
-		&OAuth2RefreshToken{},
-		&OAuth2Consent{},
-		&GatewayUser{},
-		&AuditLog{},
-		&InstallExecutor{},
-		&InstallConfig{},
-		&UserGoogleToken{},
-		&Template{},
-		&TemplateInstance{},
-		&LLMInstruction{},
-		&LLMInstructionRow{},
-		&LLMInstructionRowServer{},
-		&ScopeTokenInstruction{},
-		&OAuth2ClientInstruction{},
-		&BDDUsedTable{},
-		&BDDUsedField{},
-		&BDDMeta{},
-		&ScopeTokenBDDTable{},
-		&OAuth2ClientBDDTable{},
-		&ServerAuthorization{},
-		&ServerAccessLevel{},
-		&UserGroup{},
-		&UserGroupMember{},
-		&ServerProtectedGroup{},
-		&ZohoImport{},
-		&ZohoImportTool{},
-		&SSOSession{},
-	); err != nil {
+	if err := db.AutoMigrate(migratedModels...); err != nil {
 		return nil, fmt.Errorf("auto-migrate: %w", err)
 	}
 
