@@ -98,6 +98,10 @@ func (s *AuthServer) handleAuthCodeExchange(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if refuseEmptyEmail(w, clientID, authCode.UserEmail) {
+		return
+	}
+
 	accessToken, expiresIn, err := oauth2pkg.IssueAccessToken(s.jwtSecret, clientID, authCode.UserEmail, client.AccessTokenTTL)
 	if err != nil {
 		writeOAuth2Error(w, http.StatusInternalServerError, "server_error", "failed to issue access token")
@@ -215,6 +219,10 @@ func (s *AuthServer) handleRefreshToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if refuseEmptyEmail(w, clientID, stored.UserEmail) {
+		return
+	}
+
 	accessToken, expiresIn, err := oauth2pkg.IssueAccessToken(s.jwtSecret, clientID, stored.UserEmail, client.AccessTokenTTL)
 	if err != nil {
 		writeOAuth2Error(w, http.StatusInternalServerError, "server_error", "failed to issue access token")
@@ -248,6 +256,17 @@ func (s *AuthServer) handleRefreshToken(w http.ResponseWriter, r *http.Request) 
 		ExpiresIn:    expiresIn,
 		RefreshToken: newRefreshRaw,
 	})
+}
+
+// refuseEmptyEmail answers invalid_grant when a grant that acts for a user has
+// no user email: such a token would count as its creator downstream.
+func refuseEmptyEmail(w http.ResponseWriter, clientID, email string) bool {
+	if strings.TrimSpace(email) != "" {
+		return false
+	}
+	log.Printf("[authserver] token refused for client %s: no user email", clientID)
+	writeOAuth2Error(w, http.StatusBadRequest, "invalid_grant", "the grant has no user email")
+	return true
 }
 
 // extractClientCredentials tries Basic auth first, then form params.
