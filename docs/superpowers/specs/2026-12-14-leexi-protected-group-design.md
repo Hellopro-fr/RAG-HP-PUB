@@ -49,6 +49,8 @@ The F2 header `X-Leexi-Allowed-Participants` keeps its meaning. On any lookup er
 
 The gateway must never forward a client-supplied `X-Leexi-*` header.
 
+One malformed UUID in `X-Leexi-Protected-Participants` refuses every call: dropping only that entry would expose that person. UUIDs are compared case-insensitively. So the gateway sends only valid UUIDs, or the deny sentinel.
+
 **Deploy order:** mcp-leexi-service first, then the gateway. The old service ignores the new headers. The old gateway never sends them. So each step alone behaves like F2.
 
 ## 5. Data model (gateway, MySQL, GORM AutoMigrate)
@@ -86,14 +88,14 @@ Each membership or protected-group change logs one line: `[groups] <actor> added
 Leexi's `GET /calls` has no "exclude participant" filter (`internal/leexi/client.go`, `SearchCalls` sends only `participating_user_uuid[]`). So, only when `X-Leexi-Protected-Participants` is non-empty:
 
 1. Fetch the requested page.
-2. For each item in `data`: decide with its `speakers`/owner. If the item has neither, fetch the call with `GetCall` and decide on it. If that fails, drop the item (fail closed).
+2. For each item in `data`: decide with its `speakers`/owner. If the item has no speaker UUID, fetch the call with `GetCall` and decide on it, even when the item has an owner (the owner alone would miss a Boss who speaks in someone else's call). If that fails, drop the item (fail closed).
 3. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
 4. Return `{"data": [...kept], "page": <requested page>, "items": <requested items>}`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through counts.
 5. A response without a top-level `data` array → tool error (fail closed).
 
 Without the header, search returns Leexi's raw JSON unchanged (F2 behaviour).
 
-Note: the field names of the Leexi list response were not checked against production. This design does not depend on them, except the `data` array that `GetCall` handling already expects.
+Note: the field names of the Leexi list response were not checked against production. The rule is safe for any shape, but check one real response before deployment: if list items have no speakers, each item costs one extra `GET /calls/{uuid}` (up to about 600 for items=100 over 6 pages).
 
 ## 8. Out of scope
 
@@ -104,7 +106,7 @@ Per-user exclusions, exemption lists, per-call ACL, groups used by other feature
 All Go TODOs run `go test ./...`, `go vet ./...` and `gofmt -l .` in their service. The frontend TODO runs vitest on its spec files, `vue-tsc` and eslint on the changed files.
 
 ### TODO 1 — Gateway: group tables and repository
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet medium)
 Depends on: none
 Can run in parallel with: TODO 4, TODO 6
 Difficulty: D2 — new tables, repo pattern exists (F2 `ServerAccessLevelRepo`)
@@ -122,7 +124,7 @@ Contract (package `repository`, type `UserGroupRepo`, constructor `NewUserGroupR
 - `Rename(id, name string) (*db.UserGroup, error)` — `gorm.ErrRecordNotFound`, `ErrGroupNameTaken`.
 - `Delete(id string) error` — `ErrGroupInUse` when `server_protected_groups` references it.
 - `AddMember(groupID, email, createdBy string) error` (idempotent), `RemoveMember(groupID, email string) error`.
-- `IsMember(groupID, email string) (bool, error)`, `Members(groupID string) ([]string, error)`.
+- `IsMember(groupID, email string) (bool, error)`, `Members(groupID string) ([]string, error)` (`gorm.ErrRecordNotFound` for a missing group, so TODO 3 fails closed on a dangling protected-group row).
 - `ProtectedGroup(serverID string) (groupID string, found bool, err error)`, `SetProtectedGroup(serverID, groupID, by string) error`, `ClearProtectedGroup(serverID string) error`.
 Emails are lower-cased by the repo.
 Approach: copy the style of `server_access_level_repo.go`. Use a transaction in `Delete` (check reference, then delete members and group).
@@ -186,6 +188,7 @@ Contract:
 - Requester in the group → no new header.
 - Otherwise: Protected = Leexi UUIDs of the members found by `leexiAdmin.FindUserByEmail` (members without a Leexi user are skipped; empty UUIDs dropped). Requester-UUID = the requester's Leexi UUID, or omitted when none.
 - Group set but no member resolves to a UUID → no protected header (nothing to protect).
+- A member without a Leexi user is not protected: log the count of such members (no emails), so a typo is visible.
 - Any error (group lookup, membership, Leexi user list) → `X-Leexi-Allowed-Participants: 00000000-0000-0000-0000-000000000000`, no other Leexi header.
 - No requester email at all (no end user, no creator) and a group is set → deny sentinel.
 - Incoming client headers named `X-Leexi-*` are never forwarded (test it; fix if they are).
@@ -268,7 +271,7 @@ Scope: in — read the two headers, the rule of §3, the search of §7, tests / 
 
 Where: `apps-microservices/mcp-leexi-service/internal/transport/scope.go` (parse headers into the context like `AllowedParticipantsHeader`), `internal/tools/calls.go` + `calls_test.go`, `CLAUDE.md` of the service.
 Contract:
-- `transport.ProtectionFromContext(ctx) (protected []string, requester string, active bool)`; `active` = protected list non-empty.
+- `transport.ProtectionFromContext(ctx) (protected []string, requester string, active bool)`; `active` = protected header non-empty. An unusable header gives `active` with an empty list, and every call is refused.
 - `checkCallProtected(ctx, call) error`: nil when not active, when no protected UUID speaks, or when the requester speaks; else error "call involves a protected participant". Same speakers/owner extraction as `checkCallParticipantAllowed`; a call with neither → error (fail closed).
 - `handleGetCallTranscript` and `handleGetCallSummary` call it after `checkCallParticipantAllowed`.
 - `handleSearchCalls`: spec §7 when active; unchanged otherwise.
