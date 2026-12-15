@@ -37,7 +37,7 @@ When the protection is active, a call is decided in this order:
 1. `participating_users` missing, null, not an array, or with an entry that has no `uuid` → refused.
 2. The requester is part of the call → visible.
 3. A member of G is part of the call → refused.
-4. `speakers` present but unreadable, or a speaker whose `is_user` is not `false` and who matches no participant (owner or `participating_users`) by uuid or by email → refused, because an unknown staff member speaks. A speaker with `is_user: false` is external and is ignored.
+4. `owner` unreadable (the hidden owner may be a Boss), or `speakers` present but unreadable (null included), or a speaker whose `is_user` is not `false` and who matches no participant (owner or `participating_users`) by uuid or by email → refused, because an unknown staff member speaks. A speaker with `is_user: false` is external and is ignored. Known limits: a Boss whom Leexi marks as external, or who speaks but appears in none of the three fields, is not detected.
 5. Otherwise → visible.
 
 UUIDs and emails are compared case-insensitively; an empty value never matches.
@@ -99,8 +99,8 @@ Leexi's `GET /calls` has no "exclude participant" filter (`internal/leexi/client
 1. Fetch the requested page.
 2. For each item in `data`: apply the rule of §3. If the item has no `participating_users` array, or no `speakers`, fetch the call with `GetCall` and decide on that. If it still cannot be decided, or the fetch fails, drop the item (fail closed).
 3. `page` is clamped to at least 1 and `items` to 1–100 (Leexi's documented maximum), so a short page really is the last one. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
-4. Use whole Leexi pages: never cut `data` at `items`, so it can hold more than `items` calls (fewer than 2 × `items`). Return `{"data": [...kept], "page": <requested page>, "items": <requested items>, "next_page": <last fetched page + 1, or null when Leexi has no more>}`. The client continues from `next_page`, so no call is repeated or skipped. When the 5-page ceiling stops the search, `next_page` is set even if `data` is short or empty. The tool description tells the client to use `next_page`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through totals. Accepted limit: a client can still estimate how many calls were hidden from the pages read versus the calls returned; it learns a number only.
-5. A response without a top-level `data` array → tool error (fail closed).
+4. Use whole Leexi pages: never cut `data` at `items`, so it can hold more than `items` calls (fewer than 2 × `items`). Return `{"data": [...kept], "page": <requested page>, "items": <requested items>, "next_page": <last fetched page + 1, or null when Leexi has no more>}`. The client continues from `next_page`, so no call is repeated or skipped. When the 5-page ceiling stops the search, `next_page` is set even if `data` is short or empty. The tool description tells the client to use `next_page`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through totals. Accepted limit: a client can still estimate how many calls were hidden from the pages read versus the calls returned; it learns a number only. By filtering on a Boss and a narrow date range, a user with level `all` can estimate that Boss's call volume. The filter is not refused, because it is also how a user finds their own calls with a Boss.
+5. A first page that fails, or has no top-level `data` array → tool error (fail closed). When a refill page fails the same way, return what is kept, with `next_page` = the page that failed, so nothing is lost silently.
 
 Without the header, search returns Leexi's raw JSON unchanged (F2 behaviour).
 
