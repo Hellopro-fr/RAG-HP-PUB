@@ -233,3 +233,58 @@ func TestLeexiLevelHeader_StaticHeader(t *testing.T) {
 		})
 	}
 }
+
+// anyLevels mimics MySQL's accent-folding collation: one level for every email.
+type anyLevels string
+
+func (a anyLevels) Level(string, string) (string, bool, error) { return string(a), a != "", nil }
+
+// anyGrant mimics the same folding on server_authorizations.
+type anyGrant struct{}
+
+func (anyGrant) IsAuthorized(string, string) bool { return true }
+
+// TestEffectiveLeexiLevel_LookAlike: an email outside printable ASCII is deny
+// before any lookup, whatever a folding lookup would answer; normal emails,
+// upper case included, keep their level.
+func TestEffectiveLeexiLevel_LookAlike(t *testing.T) {
+	srv := leexiServerWithTeams(t)
+	defer srv.Close()
+	const serverID = "srv-leexi"
+	newSG := func(levels AccessLevelLookup, grant bool) *ScopedGateway {
+		sg := &ScopedGateway{leexiAdmin: leexiadmin.NewClient(srv.URL, "tok")}
+		if levels != nil {
+			sg.SetAccessLevels(levels)
+		}
+		if grant {
+			sg.serverAuth = anyGrant{}
+		}
+		return sg
+	}
+	// U+0130 lower-cases to "i": "alİce" would match the Leexi user alice.
+	lookAlikes := []string{"alİce@example.com", "älice@example.com", "alice@example.com\u0001", "alice@example.com "}
+	for _, email := range lookAlikes {
+		for _, level := range []string{db.AccessLevelDeny, db.AccessLevelSelf, db.AccessLevelTeam, db.AccessLevelAll, ""} {
+			for _, grant := range []bool{false, true} {
+				sg := newSG(anyLevels(level), grant)
+				if got := sg.EffectiveLeexiLevel(context.Background(), email, serverID); got != db.AccessLevelDeny {
+					t.Errorf("email %q row %q grant %v: level = %q, want deny", email, level, grant, got)
+				}
+			}
+		}
+	}
+	if got := newSG(nil, false).EffectiveLeexiLevel(context.Background(), "", serverID); got != db.AccessLevelDeny {
+		t.Errorf("empty email: level = %q, want deny", got)
+	}
+	for _, email := range []string{"alice@example.com", "Alice@Example.COM"} {
+		if got := newSG(anyLevels(db.AccessLevelAll), false).EffectiveLeexiLevel(context.Background(), email, serverID); got != db.AccessLevelAll {
+			t.Errorf("%q with row all: level = %q, want all", email, got)
+		}
+		if got := newSG(anyLevels(""), true).EffectiveLeexiLevel(context.Background(), email, serverID); got != db.AccessLevelAll {
+			t.Errorf("%q with grant: level = %q, want all", email, got)
+		}
+		if got := newSG(anyLevels(""), false).EffectiveLeexiLevel(context.Background(), email, serverID); got != db.AccessLevelSelf {
+			t.Errorf("%q with Leexi user only: level = %q, want self", email, got)
+		}
+	}
+}

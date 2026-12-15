@@ -103,10 +103,12 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		{name: "level self", groups: bosses(), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin, protected: both, requester: uuidAdmin},
 		{name: "requester without Leexi user", groups: bosses(), leexi: users, email: "nobody@example.com", level: db.AccessLevelAll, protected: both},
 		{name: "requester with malformed uuid", groups: bosses(), leexi: users, email: "broken@example.com", level: db.AccessLevelAll, protected: both},
-		{name: "look-alike email is not a member", groups: bosses(), leexi: users, email: "bóss1@example.com", level: db.AccessLevelAll, protected: both},
+		// Since F3 TODO 10 F2 denies these emails first (allowed = sentinel); the
+		// protection headers stay as a second layer.
+		{name: "look-alike email is not a member", groups: bosses(), leexi: users, email: "bóss1@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: both},
 		// strings.ToLower turns U+0130 into a plain "i".
-		{name: "email that lower-cases to a member is not a member", groups: with(func(g *fakeUserGroups) { g.members = []string{"admin@example.com"} }), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, protected: uuidAdmin},
-		{name: "email that lower-cases to a Leexi user is not that user", groups: bosses(), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, protected: both},
+		{name: "email that lower-cases to a member is not a member", groups: with(func(g *fakeUserGroups) { g.members = []string{"admin@example.com"} }), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: uuidAdmin},
+		{name: "email that lower-cases to a Leexi user is not that user", groups: bosses(), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: both},
 
 		{name: "token with filter none uses the creator", groups: bosses(), leexi: users, creator: "creator@example.com", protected: both, requester: uuidOther},
 		{name: "token with a filter keeps it", groups: bosses(), leexi: users, creator: "admin@example.com", filter: otherFilter, allowed: uuidOther, protected: both, requester: uuidAdmin},

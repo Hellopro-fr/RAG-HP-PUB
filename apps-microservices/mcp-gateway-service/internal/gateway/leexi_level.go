@@ -32,10 +32,15 @@ func (sg *ScopedGateway) SetAccessLevels(l AccessLevelLookup) {
 }
 
 // EffectiveLeexiLevel returns the Leexi level of email on serverID (spec 4.1):
-// lookup error → deny; a level row → its level; a server_authorizations grant
+// non-printable-ASCII email → deny before any lookup (MySQL folds accents, so
+// a look-alike would inherit another person's row or grant); lookup error →
+// deny; a level row → its level; a server_authorizations grant
 // → all; a Leexi user with this email → self; otherwise deny. Every failure
 // resolves to deny.
 func (sg *ScopedGateway) EffectiveLeexiLevel(ctx context.Context, email, serverID string) string {
+	if !asciiEmailRe.MatchString(email) {
+		return db.AccessLevelDeny
+	}
 	if sg.accessLevels != nil {
 		level, found, err := sg.accessLevels.Level(serverID, email)
 		if err != nil {
