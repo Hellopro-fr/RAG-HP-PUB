@@ -20,7 +20,7 @@ const leexiDenyAll = "00000000-0000-0000-0000-000000000000"
 
 // AccessLevelLookup abstracts repository.ServerAccessLevelRepo: (level, true,
 // nil) for a server_access_levels row, ("", false, nil) for no row, an error
-// otherwise.
+// otherwise. GroupAccess wraps it and adds the level of the person's group.
 type AccessLevelLookup interface {
 	Level(serverID, email string) (string, bool, error)
 }
@@ -153,21 +153,14 @@ func (sg *ScopedGateway) findLeexiUser(ctx context.Context, email string) *leexi
 	return user
 }
 
-// ProtectedGroupLookup has no implementation wired in app.go: F3 rework TODO 3
-// replaces it with the account-service groups. Members returns
-// lower-cased emails and an error for an unknown group.
-type ProtectedGroupLookup interface {
-	ProtectedGroup(serverID string) (string, bool, error)
-	Members(groupID string) ([]string, error)
-}
-
 var asciiEmailRe = regexp.MustCompile(`^[!-~]+$`)
 
 // leexiUUIDRe mirrors uuidRe in mcp-leexi-service (internal/transport/scope.go),
 // which refuses every call when one protected UUID does not match it.
 var leexiUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
-// injectLeexiProtection adds the protected-group headers (F3 spec 3-4) after
+// injectLeexiProtection adds the headers that hide the calls of higher groups
+// (spec 2026-12-15 section 3; headers: spec 2026-12-14 section 4) after
 // injectLeexiHeader, whatever that one decided. On any error the deny sentinel
 // replaces every Leexi header.
 func (sg *ScopedGateway) injectLeexiProtection(ctx context.Context, headers map[string]string, serverID string) {
@@ -196,38 +189,32 @@ func deleteHeader(headers map[string]string, name string) {
 	maps.DeleteFunc(headers, func(k, _ string) bool { return strings.EqualFold(k, name) })
 }
 
-// leexiProtection returns the Leexi UUIDs of serverID's protected group and the
-// requester's own UUID ("" = none). An empty list means nothing to protect: no
-// group, requester in the group, or no member with a Leexi user. The caller
-// must deny on error.
+// leexiProtection returns the Leexi UUIDs of the people above the requester on
+// serverID and the requester's own UUID ("" = none). An empty list means nothing
+// to hide: no group order, nobody above, or nobody above with a Leexi user. The
+// caller must deny on error.
 func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (protected []string, requester string, err error) {
-	if sg.userGroups == nil {
+	if sg.groupAccess == nil {
 		return nil, "", nil
-	}
-	groupID, found, err := sg.userGroups.ProtectedGroup(serverID)
-	if err != nil || !found {
-		return nil, "", err
 	}
 	email, ok := scopetoken.EndUserEmailFromContext(ctx)
 	if !ok {
 		email, ok = scopetoken.CreatorEmailFromContext(ctx)
 	}
+	members, configured, err := sg.groupAccess.HigherMembers(serverID, email)
+	if err != nil || !configured {
+		return nil, "", err
+	}
 	if !ok {
 		return nil, "", errors.New("no requester email")
 	}
-	// strings.ToLower maps some non-ASCII letters to ASCII ones (U+0130 to "i"),
-	// so a non-ASCII email matches neither a member nor a Leexi user.
-	ascii := asciiEmailRe.MatchString(email)
-	email = strings.ToLower(email)
-	members, err := sg.userGroups.Members(groupID)
-	if err != nil {
-		return nil, "", err
-	}
-	// Matched here, not in SQL: MySQL's collation folds accents and control
-	// characters, so a query would accept look-alike emails.
-	if ascii && slices.Contains(members, email) {
+	if len(members) == 0 {
 		return nil, "", nil
 	}
+	// strings.ToLower maps some non-ASCII letters to ASCII ones (U+0130 to "i"),
+	// so a non-ASCII email matches no Leexi user.
+	ascii := asciiEmailRe.MatchString(email)
+	email = strings.ToLower(email)
 
 	// Not FindUserByEmail: its error does not tell "no such user" from an outage.
 	users, err := sg.leexiAdmin.ListUsers(ctx, false)
