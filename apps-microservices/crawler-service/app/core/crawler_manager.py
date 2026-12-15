@@ -3029,11 +3029,14 @@ class CrawlerManager:
                     archive_size = os.path.getsize(download_path) if os.path.exists(download_path) else None
                     # A780 (D2): the GCS tar this fallback adopts as the crawl's own
                     # archive (gcs_tar_stale unset) stands as the run's archive too.
-                    if job_info.get("run_id") and os.path.exists(download_path):
-                        if await self._publish_run_archive_with_marker(
-                                download_path, crawl_id, job_info["run_id"]):
-                            await self._record_run_archive(crawl_id, job_info["run_id"])
-                    self.cleanup_temp_download(crawl_id)
+                    # Minor 10 : le tar téléchargé est libéré même si la publication lève (l'exception se propage).
+                    try:
+                        if job_info.get("run_id") and os.path.exists(download_path):
+                            if await self._publish_run_archive_with_marker(
+                                    download_path, crawl_id, job_info["run_id"]):
+                                await self._record_run_archive(crawl_id, job_info["run_id"])
+                    finally:
+                        self.cleanup_temp_download(crawl_id)
                     await self._mark_as_archived(crawl_id)
                     logger.info(f"Archive for '{crawl_id}' found in GCS. Status corrected to 'archived'.")
                     return {

@@ -314,6 +314,18 @@ async def test_marker_skipped_when_blob_absent(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_gcs_fallback_publication_failure_still_frees_the_downloaded_tar(monkeypatch, tmp_path):
+    """Minor 10 : l'OSError de la publication se propage, le tar téléchargé est libéré."""
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _arm_route(monkeypatch, tmp_path, "gcs", job)
+    m._publish_run_archive = MagicMock(side_effect=OSError("disk full (test)"))
+    with pytest.raises(OSError):
+        await m.archive_crawl(job)
+    m.cleanup_temp_download.assert_called_once_with("900")
+    m._mark_as_archived.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_dropdata_refused_when_previous_run_tar_missing(monkeypatch, tmp_path):
     prior = {"crawl_id": "900", "status": "archived", "run_id": RUN_ID}
     manager, cache_mocks, redis_mock, _ = _start_manager(monkeypatch, tmp_path, prior)
