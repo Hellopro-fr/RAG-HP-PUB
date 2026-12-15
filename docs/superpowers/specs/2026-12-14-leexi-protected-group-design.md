@@ -346,3 +346,33 @@ Checklist before commit:
 - [ ] `go test ./...`, `go vet ./...` clean
 - [ ] Service CLAUDE.md states the rule
 - [ ] Commit references F3 TODO 8 and F2
+
+### TODO 9 — Gateway: four fixes found by the reviews
+Owner: claude          Status: todo
+Depends on: TODO 2, TODO 3
+Can run in parallel with: TODO 6, TODO 8
+Difficulty: D3 — authentication, small changes
+Touches: auth, personal-data
+Estimate: S — uncertainty: low
+
+Context: the F3 reviews found gaps in older gateway code that F3 relies on. The user approved all four on 2026-12-15 (card q-16984fdf). One commit per fix.
+Goal: the four fixes below, each with its own test.
+Scope: in — these four / out — anything else in the token flow, the F2 rule, mcp-leexi-service.
+
+Where: under `apps-microservices/mcp-gateway-service/internal`: `authserver/token_endpoint.go`; `gateway/leexi_level.go`; `api/server_access_level_handlers.go`; `repository/user_group_repo.go`; their tests.
+Contract:
+- A. `authorization_code` and `refresh_token` grants with an empty (after trim) user email → OAuth error `invalid_grant`, HTTP 400, no token issued, and one log line with the client id only. `client_credentials` is unchanged. Today such a token counts as its creator.
+- B. Every F2 write of `X-Leexi-Allowed-Participants` first removes the same header in any letter case, so a static server header cannot override the computed level. At level `all`, where nothing is written, the static header stays.
+- C. PUT and DELETE on an access level answer 403 when the caller's session email is empty or not printable ASCII, the same as `checkMemberEmail` (MySQL folds accents).
+- D. `IsMember` is removed from `ProtectedGroupLookup`, from `UserGroupRepo` and from the tests. Membership = exact match of the lower-cased email in `Members`.
+Approach: reuse `deleteHeader` (B) and `isPrintableASCII` (C).
+Config / env: none.
+
+Done when: tests cover: A each grant with an empty and a blank email, and a normal email still works; B a static header in another case never wins at `self` and `deny` (repeat the assertion, map order is random) and stays at `all`; C accented and empty caller on both methods; D the look-alike email case still refuses.
+How to test: `go test ./...` in `mcp-gateway-service`.
+
+Checklist before commit:
+- [ ] Tests first
+- [ ] `go test ./...`, `go vet ./...` clean, changed files gofmt-clean
+- [ ] No email in the new log line
+- [ ] One commit per fix, each referencing F3 TODO 9
