@@ -24,6 +24,21 @@ class TestClassifyEntry:
         assert result["reason"] == "CORRUPTED"
         assert "EOFError" in result["detail"]
 
+    def test_per_run_tar_is_skipped(self):
+        # A780 (D2): a per-run tar {crawl_id}__run__{run_id}.tar.gz is audited
+        # under crawl_id "<id>__run__<run>"; it is never queue material.
+        entry = {
+            "crawl_id": "900__run__20261214T150000Z-0a1b2c3d",
+            "object_name": "crawls/900__run__20261214T150000Z-0a1b2c3d.tar.gz",
+            "category": "CORRUPTED",
+            "secondary_tags": [],
+            "error": "EOFError: Compressed file ended before end-of-stream marker",
+        }
+        result = bq.classify_entry(
+            entry, all_entries=[entry], exclude_ids=set(), deficit_threshold=0.30
+        )
+        assert result is None
+
     def test_major_under_delivery_goes_to_entries(self):
         entry = {
             "crawl_id": "1714",

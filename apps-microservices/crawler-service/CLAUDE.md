@@ -211,6 +211,45 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
 
 **A456 exception (step 2 skipped).** A crawl started with `dropdata` carries `gcs_tar_stale = true` in its Redis blob (`start_crawl`). `archive_crawl` then skips the GCS fallback: `crawls/{crawl_id}.tar.gz` in GCS is the previous generation's tar (uploaded before the domain went to status 14), and `already_in_gcs` would leave it as the crawl's archive — `_restore_archived_crawl` would later restore the OLD site for the next update crawl. The fresh tar is uploaded by the upload daemon (`gcloud storage cp` overwrites the object); `_mark_as_archived` clears the flag. There is no deletion entry point for the `crawls/` prefix (the 2-phase delete of `_request_stash_tar_deletion` targets `stash/` only). Spec: `docs/superpowers/specs/2026-10-31-a456-bascule-13-14-design.md` § 4.9 (Marketplace repo).
 
+### Per-run tar and dropdata refusal (A780, D2 / D2b)
+
+- A crawl blob carrying a `run_id` (A780 task 5) gets, at each archive, a second tar
+  `{crawl_id}__run__{run_id}.tar.gz` in `ARCHIVES_SHARED_PATH`: a byte copy of the tar of that run, written
+  through `.staging/` then renamed (`_publish_run_archive`), recorded as `run_archive` on the blob. Sources: the
+  fresh tar (copied BEFORE `{crawl_id}.tar.gz` is published; a failed copy aborts the archive with 500, nothing
+  published), the pending local tar, the GCS fallback tar (`already_in_gcs`), and the stash tar of a `finished`
+  crawl (archiving a stashed crawl is a GCS move, no re-tar). The upload daemon sends it to `crawls/` unchanged
+  (`*.tar.gz`, `tools/upload_daemon.sh`). No other run ever writes that name; the same run may replace it.
+- Read back: `retrieve_run_archive(crawl_id, run_id)` returns the pending local copy, else
+  `_retrieve_from_gcs_daemon("{crawl_id}__run__{run_id}")` (the download daemon fetches `crawls/{name}.tar.gz`);
+  a downloaded file is freed with `cleanup_temp_download(name)`.
+- `{crawl_id}.tar.gz` and its readers are unchanged (allowlist, stash, `download_daemon.sh`, the audit).
+- `POST /start` with `dropdata`, previous blob `finished`/`archived` with a `run_id`, its run tar neither in
+  `ARCHIVES_SHARED_PATH` nor recorded and gone from it (or sitting in `dead_letter/`) ⇒ **409**
+  `{"error_code": "previous_run_not_archived", "crawl_id", "run_id", "run_archive_state"}`, raised before any
+  Redis write: nothing is erased. Archive the crawl, or move the dead-lettered tar from
+  `ARCHIVES_SHARED_PATH/dead_letter/` back into `ARCHIVES_SHARED_PATH` (host: `crawler_archives/`); the upload
+  daemon rescans that dir each cycle with a fresh retry count, and the guard sees it pending. Then retry. Blobs without
+  `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
+  `POST /archive/{crawl_id}` (409 already archived). NO faithful lever exists. The nearest one (no code override) only
+  lifts the guard: `POST /start` WITHOUT `dropdata`
+  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y's run tar is published, but as a
+  copy of `crawls/{crawl_id}.tar.gz`, the tar of an earlier generation: pending-local and GCS-fallback routes, no
+  `gcs_tar_stale` without `dropdata`; Minor 9, deferred before P4), then
+  `POST /start` with `dropdata` (the guard passes; Y's dataset is lost with no faithful tar). Run X stays without a
+  run tar: a pointer `(crawl, X)` answers 502 (A780). Admissible only before P4, while no BO pointer exists.
+- `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
+  `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
+  before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
+  rewrote, as after a stash resume. Uncertain case (`missing` with `run_archive_pending`, or `dead_letter`) ⇒ new run +
+  WARN `PREVIOUS_RUN_ARCHIVE_UNCERTAIN`; in that uncertain case the old tar is not republished under the old run. The stash
+  copy of a `finished` run goes through the same marker (set, read back, then copied; the final `stashed_at` write keeps it).
+  Exception: a stash resume keeps its run by design (above), so its next archive may republish under it.
+- Host tools that LIST `crawls/` see run tars as extra ids `{crawl_id}__run__{run_id}`:
+  `tools/verify_archives_in_gcs.sh` adds them to the allowlist (harmless: lookups are by crawl_id),
+  `tools/gcs_archive_audit.py` inspects them too (both unchanged); `tools/build_update_mode_queue.py` skips any
+  `crawl_id` containing `__run__` (`classify_entry()`, A780), so a run tar never enters the update-mode queue.
+
 ### Tmp file isolation via `.staging/`
 
 Archives are first written to `/app/archives/.staging/{crawl_id}.tar.gz` and only moved to `/app/archives/{crawl_id}.tar.gz` after size and integrity checks pass. The upload daemon (`tools/upload_daemon.sh`) uses `find -maxdepth 1`, which ignores subdirectories — so it only sees completed archives.
@@ -410,6 +449,39 @@ and dedupes. The stop webhook reaches BO's *success* branch (it sends no
 Every sender persists `job_info` via `cache_service.set_json` before sending so a
 replay reuses the same id. BO dedupes via `is_duplicate_crawler_webhook(request_id, 'success')`
 for success+stop and `'failure'` for failures, into the `crawler_webhook_dedup` table.
+
+## Run identity — `run_id` (A780)
+
+Every launch of a crawl carries a `run_id` = `YYYYMMDDTHHMMSSZ-<8 hex>` (UTC start time plus
+8 random hex, 25 characters), built by `_new_run_id()` and chosen in `start_crawl()` by
+`_resolve_run_id()`:
+
+- OOM relaunch (`is_restart=True`): `_relaunch_oom_crawl` passes
+  `carry_run_id=job_info["run_id"]`; the run is kept, like `carry_gcs_tar_stale`.
+- Resume of a stashed crawl (prior blob has `stashed_at`, no `dropdata`; the same predicate
+  as the resume-on-start unstash): the prior blob's `run_id` is kept.
+- Any other start, including a relaunch of the same `crawl_id` with `dropdata=false` on
+  local data: a new `run_id`, except I1: a relaunch without `dropdata` of a `finished` blob in state `missing`, with
+  neither `run_archive` nor `run_archive_pending`, keeps its run (see "Per-run tar and dropdata refusal"). A run to keep that is missing (blob written before A780): a
+  new `run_id`.
+
+Where it is exposed:
+
+- `job_data["run_id"]` in the Redis blob `crawl_job:{id}`.
+- `CrawlStatus.run_id` on `GET /status` and `GET /status/{crawl_id}`, on both paths of
+  `get_status()`: the computed path reads Redis; the `_status_snapshot.json` path takes the
+  Redis value first and keeps the snapshot's own value when the blob has none.
+- A `run_id` query parameter on the success, stop and failure webhooks, absent when the blob
+  has none. It is part of the stored params of a failed callback, so a replay carries it.
+  `_send_failure_webhook()` takes it as a `run_id` kwarg: every caller passes
+  `job_info.get("run_id")` (`tests/test_a780_run_id.py` checks all call sites).
+
+Limit: a blob rebuilt from disk (`POST /reindex-storage`, `get_job_or_recover`) carries no
+`run_id`; its status shows the snapshot's value if one exists, else null.
+
+The crawler process (Node) does not receive the `run_id`.
+
+Tests: `tests/test_a780_run_id.py`.
 
 ## Exit Codes (Node.js → Python)
 
@@ -1364,6 +1436,22 @@ opposite: *retire*. The two populations are disjoint by construction (a URL that
 fetched cannot be in the current live dataset), so there is no data hazard today — but
 whoever writes the BO-side consumer of `collapsed_seen_base.jsonl` must not reuse the same
 word for both meanings.
+
+## HTML by run (`/html`, A780)
+
+Three routes serve page HTML to the BO. All three require `X-API-Key` (`dependencies=[Depends(verify_api_key)]`: same key as `/admin/*`, open when `API_KEY` is unset, `app/core/auth.py`).
+
+| Route | 200 body |
+|---|---|
+| `GET /html/{crawl_id}?url=` | `{"url", "content"}`, current run only (unchanged) |
+| `POST /html/{crawl_id}/{run_id}`, body `{"urls": [...]}` | `{"crawl_id","run_id","pages":[{"url","etat","code","html"}]}`: one entry per URL sent, in order; `etat` = `present` (`code` null) or `introuvable` (`code` = `url_absente`, `html` null) |
+| `GET /html/{crawl_id}/{run_id}/manifeste` | `{"crawl_id","run_id","pages":[{"url","cle","sha256","taille"}]}`: `cle` = `_normalize_url_key(url)`, `sha256` and `taille` over `content.encode("utf-8")` (bytes), sorted by `cle` |
+
+**Errors**, body `{"detail": {"error_code": <code>}}`: 404 `crawl_inconnu`, `run_inconnu`, `donnees_introuvables`, `url_absente` (GET only); 409 `extraction_en_cours` (any 409 under `/html`: extraction or unstash lock held, retry); 401 bad or missing key. The 502/503/504 of the GCS path pass through unchanged.
+
+**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts not read for 24 h are swept (each read refreshes the folder mtime; the sweep runs in a worker thread, off the event loop). Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS answers 502, not `run_inconnu` (kept for a run the Redis blob does not know): the daemon writes the same `.error` for missing and failed downloads.
+
+**Served record**: `html_index.json` first, else the dataset scan (first file in `os.listdir` order). POST and the manifest use the same rule, so a page's `sha256` is the hash of the HTML POST returns. `get_single_url_html()` keeps its `None` contract; `read_current_url_html()` raises `HtmlLookupError(code)`. Tests: `tests/test_a780_html_run.py`.
 
 ## Conventions
 

@@ -15,6 +15,8 @@ from pydantic import BaseModel
 from app.core.crawler_manager import crawler_manager, CRAWL_RUNNING_COUNT_KEY, CRAWL_JOB_PREFIX, CRAWL_MAX_GLOBAL_KEY
 from common_utils.redis import cache_service
 from app.core.config import settings
+from app.core.auth import verify_api_key
+from app.core.crawler_manager import HtmlLookupError
 from app.schemas.crawler import CrawlRequest, CrawlResponse, CrawlStatus, StopResponse, IncludeInArchive, CapacityResponse, ReindexResponse, ArchiveResponse, PruneResponse, PendingCallbacksResponse, StashResponse, UnstashResponse
 
 router = APIRouter()
@@ -435,23 +437,76 @@ async def download_crawl_results(
         logger.error(f"Error generating results for crawl '{job_info.get('crawl_id')}': {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Could not generate results archive.")
 
-@router.get("/html/{crawl_id}")
+class HtmlPagesRequest(BaseModel):
+    """Corps de POST /html/{crawl_id}/{run_id} (A780 E4) : URL demandées, dans l'ordre."""
+    urls: List[str]
+
+
+def _html_error(status_code: int, code: str) -> HTTPException:
+    """A780 E3 : toute erreur /html porte {"detail": {"error_code": <code>}}."""
+    return HTTPException(status_code=status_code, detail={"error_code": code})
+
+
+async def get_html_job(crawl_id: str) -> dict:
+    """get_job_or_recover() dont le 404 porte error_code = crawl_inconnu (A780 E3) ;
+    les autres routes gardent leur 404 d'aujourd'hui."""
+    try:
+        return await get_job_or_recover(crawl_id)
+    except HTTPException as e:
+        if e.status_code == status.HTTP_404_NOT_FOUND:
+            raise _html_error(status.HTTP_404_NOT_FOUND, "crawl_inconnu")
+        raise
+
+
+async def _html_call(awaitable):
+    """Codes E3 : HtmlLookupError -> 404 <code> ; tout 409 (verrou d'extraction ou de
+    désarchivage tenu) -> 409 extraction_en_cours ; 502/503/504 inchangés."""
+    try:
+        return await awaitable
+    except HtmlLookupError as e:
+        raise _html_error(status.HTTP_404_NOT_FOUND, e.code)
+    except HTTPException as e:
+        if e.status_code == status.HTTP_409_CONFLICT:
+            raise _html_error(status.HTTP_409_CONFLICT, "extraction_en_cours")
+        raise
+
+
+@router.get("/html/{crawl_id}", dependencies=[Depends(verify_api_key)])
 async def get_single_html(
     url: str = Query(..., description="Full URL whose HTML to extract from the crawl dataset."),
-    job_info: dict = Depends(get_job_or_recover)
+    job_info: dict = Depends(get_html_job)
 ):
     """
     Returns ONE URL's HTML from a crawl as JSON (not a tar), serving the cold tier
     transparently: hot local data, a stashed crawl (inline-unstashed from GCS), or an
     archived crawl (retrieved + extracted from GCS). Lets the PHP side — which has no
     GCS access — fetch cold-tier HTML over REST. 404 if the URL is not in the crawl.
+    A780 : jeton X-API-Key ; erreurs 404 crawl_inconnu | donnees_introuvables |
+    url_absente, 409 extraction_en_cours, corps {"detail": {"error_code": ...}}.
     """
-    crawl_id = job_info['crawl_id']
-    content = await crawler_manager.get_single_url_html(job_info, url)
-    if content is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail=f"URL not found in crawl '{crawl_id}'.")
+    content = await _html_call(crawler_manager.read_current_url_html(job_info, url))
     return {"url": url, "content": content}
+
+
+@router.post("/html/{crawl_id}/{run_id}", dependencies=[Depends(verify_api_key)])
+async def post_run_html(
+    run_id: str,
+    body: HtmlPagesRequest,
+    job_info: dict = Depends(get_html_job)
+):
+    """HTML d'un lot d'URL d'UN run (A780 E4) : une entrée par URL envoyée, dans l'ordre."""
+    pages = await _html_call(crawler_manager.read_run_pages(job_info, run_id, body.urls))
+    return {"crawl_id": job_info["crawl_id"], "run_id": run_id, "pages": pages}
+
+
+@router.get("/html/{crawl_id}/{run_id}/manifeste", dependencies=[Depends(verify_api_key)])
+async def get_run_manifest(
+    run_id: str,
+    job_info: dict = Depends(get_html_job)
+):
+    """Manifeste d'UN run (A780) : url, cle, sha256 et taille (octets UTF-8) de chaque page."""
+    pages = await _html_call(crawler_manager.read_run_manifest(job_info, run_id))
+    return {"crawl_id": job_info["crawl_id"], "run_id": run_id, "pages": pages}
 
 @router.post("/archive/{crawl_id}", response_model=ArchiveResponse)
 async def archive_crawl_to_gcs(crawl_id: str, job_info: dict = Depends(get_job_or_recover)):

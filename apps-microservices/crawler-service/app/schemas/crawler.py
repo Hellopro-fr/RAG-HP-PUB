@@ -177,3 +177,4 @@ class CrawlStatus(BaseModel):
     size_bytes: Optional[int] = Field(None, description="Estimated archive size in bytes (auto-stash disk-pressure ordering).")
     queue_total: Optional[int] = Field(None, description="Total URLs enqueued (Crawlee totalRequestCount); running/stopping jobs only, else null.")
     queue_remaining: Optional[int] = Field(None, description="URLs still pending in the queue (Crawlee pendingRequestCount); running/stopping jobs only, else null.")
+    run_id: Optional[str] = Field(None, description="A780: id of the crawl launch (YYYYMMDDTHHMMSSZ-<8 hex>, UTC), kept across OOM relaunch and stash resume; null for a job started before A780 or rebuilt from disk.")
