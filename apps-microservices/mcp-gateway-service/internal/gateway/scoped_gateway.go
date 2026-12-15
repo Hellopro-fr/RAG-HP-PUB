@@ -76,8 +76,8 @@ const (
 const LeexiAllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 
 // Protected-group headers, read by mcp-leexi-service (internal/transport/scope.go):
-// calls in which a protected user speaks are hidden unless the requester speaks
-// too. Both sides MUST stay in sync.
+// calls a protected user is part of are hidden unless the requester is part of
+// them too. Both sides MUST stay in sync.
 const (
 	LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"
 	LeexiRequesterUUIDHeader         = "X-Leexi-Requester-UUID"

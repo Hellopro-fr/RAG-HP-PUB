@@ -23,7 +23,7 @@ Shipped 2026-12-14 · project RAG-HP-PUB · level D3
 - **Decisions:**
   - Levels are deny/self/team/all. Priority: row, then grant = all, then a Leexi match = self, then deny.
   - Any admin may set levels, but never on their own email (403).
-  - Emails must be printable ASCII. Why: the MySQL `utf8mb4_0900_ai_ci` collation ignores control characters, so `admin@x\u0001` would hit the admin's own row.
+  - Emails must be printable ASCII. Why: the MySQL `utf8mb4_0900_ai_ci` collation ignores control characters, so `admin@x\u0001` would hit the admin's own row. Since F3, a user whose email is not printable ASCII has level `deny`.
   - No cache: one PK lookup per call.
   - Header rule: an empty value means unrestricted to mcp-leexi-service, so an empty list sends the deny sentinel `00000000-…`.
   - Any lookup error fails closed.

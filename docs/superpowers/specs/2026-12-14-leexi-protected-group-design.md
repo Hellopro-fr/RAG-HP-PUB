@@ -1,6 +1,6 @@
 # F3 — Global user groups and the Leexi protected group
 
-Status: draft (spec) · Board: RAG-HP-PUB / F3 · Level: D3
+Status: built, not deployed · Board: RAG-HP-PUB / F3 · Level: D3
 Branch: `feat/leexi-protected-group`, created from `feat/leexi-access-level` (F2, PR #958, not merged yet).
 
 ## 1. Problem
@@ -60,7 +60,9 @@ The gateway must never forward a client-supplied `X-Leexi-*` header.
 
 One malformed UUID in `X-Leexi-Protected-Participants` refuses every call: dropping only that entry would expose that person. UUIDs are compared case-insensitively. So the gateway sends only valid UUIDs, or the deny sentinel.
 
-**Deploy order:** mcp-leexi-service first, then the gateway. The old service ignores the new headers. The old gateway never sends them. So each step alone behaves like F2.
+**Deploy order:** mcp-leexi-service first, then the gateway. The old service ignores the new headers. The old gateway never sends them. So no step alone applies the protection. TODO 8 also changes F2 in mcp-leexi-service: the participant check, and a short user list is an error. So after step 1, `self`/`team` users can already see a difference.
+
+**Rollback:** rolling back either service alone turns the protection off without an error, and level `all` then reads the protected calls. Before a rollback, disable the Leexi server, or lower the `all` levels and the unfiltered tokens of everyone outside the group.
 
 ## 5. Data model (gateway, MySQL, GORM AutoMigrate)
 
@@ -133,7 +135,7 @@ Contract (package `repository`, type `UserGroupRepo`, constructor `NewUserGroupR
 - `Rename(id, name string) (*db.UserGroup, error)` — `gorm.ErrRecordNotFound`, `ErrGroupNameTaken`.
 - `Delete(id string) error` — `ErrGroupInUse` when `server_protected_groups` references it.
 - `AddMember(groupID, email, createdBy string) error` (idempotent), `RemoveMember(groupID, email string) error`.
-- `IsMember(groupID, email string) (bool, error)`, `Members(groupID string) ([]string, error)` (`gorm.ErrRecordNotFound` for a missing group, so TODO 3 fails closed on a dangling protected-group row).
+- ~~`IsMember`~~ (removed by TODO 9), `Members(groupID string) ([]string, error)` (`gorm.ErrRecordNotFound` for a missing group, so TODO 3 fails closed on a dangling protected-group row).
 - `ProtectedGroup(serverID string) (groupID string, found bool, err error)`, `SetProtectedGroup(serverID, groupID, by string) error`, `ClearProtectedGroup(serverID string) error`.
 Emails are lower-cased by the repo.
 Approach: copy the style of `server_access_level_repo.go`. Use a transaction in `Delete` (check reference, then delete members and group).
@@ -190,7 +192,7 @@ Scope: in — header injection for both paths (end-user email, token/client crea
 
 Where: `internal/gateway/leexi_level.go` (+ new test file `leexi_protected_test.go`), `internal/gateway/scoped_gateway.go` (header constants, setter `SetUserGroups`), `internal/app/app.go` (wire).
 Contract:
-- New interface in package `gateway`: `ProtectedGroupLookup { ProtectedGroup(serverID string) (string, bool, error); IsMember(groupID, email string) (bool, error); Members(groupID string) ([]string, error) }`, satisfied by `repository.UserGroupRepo`.
+- New interface in package `gateway`: `ProtectedGroupLookup { ProtectedGroup(serverID string) (string, bool, error); Members(groupID string) ([]string, error) }`, satisfied by `repository.UserGroupRepo`.
 - Constants `LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"`, `LeexiRequesterUUIDHeader = "X-Leexi-Requester-UUID"`.
 - Requester email = `scopetoken.EndUserEmailFromContext`, else `scopetoken.CreatorEmailFromContext` (TODO 4).
 - No protected group for the server → no new header.
@@ -379,7 +381,7 @@ Checklist before commit:
 - [ ] One commit per fix, each referencing F3 TODO 9
 
 ### TODO 10 — Gateway: F2 refuses look-alike emails
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet high)
 Depends on: TODO 9
 Can run in parallel with: TODO 8
 Difficulty: D2 — access control, two small guards
