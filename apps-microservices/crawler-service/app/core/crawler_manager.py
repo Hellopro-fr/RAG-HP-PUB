@@ -88,18 +88,29 @@ def _new_run_id(now: datetime) -> str:
 
 
 def _resolve_run_id(now: datetime, is_restart: bool, carry_run_id: Optional[str],
-                    prior_job_info: Optional[dict], dropdata: Any) -> str:
+                    prior_job_info: Optional[dict], dropdata: Any,
+                    prior_run_archive_state: Optional[str] = None) -> str:
     """A780 (D3) : run_id du lancement en cours.
 
     - relance OOM (is_restart) : le run d'origine, transmis par carry_run_id ;
     - reprise d'un crawl stashé (même prédicat que l'unstash de start_crawl :
       stashed_at présent, pas de dropdata) : le run du blob précédent ;
-    - tout autre lancement, y compris une reprise sur données locales : un run neuf.
+    - relance sans dropdata d'un crawl `finished` jamais archivé (I1) : le run du blob
+      précédent, SEULEMENT sur preuve positive — état `missing` (_previous_run_archive_state)
+      et ni run_archive ni run_archive_pending sur le blob ; sinon son tar par run ne
+      serait jamais publié sous ce run ;
+    - tout autre lancement : un run neuf.
     Un run à conserver absent (blob antérieur à A780) donne un run neuf."""
     if is_restart:
         return carry_run_id or _new_run_id(now)
     if prior_job_info and prior_job_info.get("stashed_at") and not dropdata:
         return prior_job_info.get("run_id") or _new_run_id(now)
+    if (prior_job_info and not dropdata and prior_job_info.get("run_id")
+            and prior_job_info.get("status") == "finished"
+            and prior_run_archive_state == "missing"
+            and not prior_job_info.get("run_archive")
+            and not prior_job_info.get("run_archive_pending")):
+        return prior_job_info["run_id"]
     return _new_run_id(now)
 
 
@@ -524,7 +535,24 @@ class CrawlerManager:
         # window between start_crawl and the first monitor-loop tick.
         now = datetime.utcnow()
         # A780 (D3) : run_id du lancement — neuf, ou conservé (relance OOM, reprise de stash).
-        run_id = _resolve_run_id(now, is_restart, carry_run_id, prior_job_info, params.get("dropdata"))
+        # I1 : état du tar du run précédent, lu AVANT l'écriture du blob neuf (comme prior_job_info).
+        prior_run_archive_state = None
+        if not is_restart and not params.get("dropdata"):
+            prior_run_archive_state = self._previous_run_archive_state(crawl_id, prior_job_info)
+        run_id = _resolve_run_id(now, is_restart, carry_run_id, prior_job_info, params.get("dropdata"),
+                                 prior_run_archive_state=prior_run_archive_state)
+        if (prior_run_archive_state in ("dead_letter", "missing")
+                and prior_job_info.get("status") == "finished"
+                and not prior_job_info.get("stashed_at")
+                and run_id != prior_job_info.get("run_id")
+                and (prior_run_archive_state == "dead_letter" or prior_job_info.get("run_archive_pending"))):
+            # Cas incertain : le tar du run précédent a pu être publié (dead_letter, marqueur
+            # posé sans run_archive). Run neuf ; ce tar n'est jamais republié sous l'ancien run.
+            logger.warning(
+                f"PREVIOUS_RUN_ARCHIVE_UNCERTAIN crawl_id={crawl_id} "
+                f"run_id={prior_job_info.get('run_id')} state={prior_run_archive_state} "
+                f"pending={bool(prior_job_info.get('run_archive_pending'))}"
+            )
         job_data = {
             "crawl_id": crawl_id, "run_id": run_id, "status": "starting", "domain": domain,
             "start_url": start_url, "start_time": now,
@@ -2976,9 +3004,9 @@ class CrawlerManager:
                     logger.info(f"Archive already exists for '{crawl_id}' at '{target_archive_path}'. Skipping re-generation.")
                     # A780 (D2): this pending tar stands as the run's archive too.
                     if job_info.get("run_id"):
-                        await anyio.to_thread.run_sync(
-                            self._publish_run_archive, target_archive_path, crawl_id, job_info["run_id"])
-                        await self._record_run_archive(crawl_id, job_info["run_id"])
+                        if await self._publish_run_archive_with_marker(
+                                target_archive_path, crawl_id, job_info["run_id"]):
+                            await self._record_run_archive(crawl_id, job_info["run_id"])
                     await self._mark_as_archived(crawl_id)
                     return {
                         "crawl_id": crawl_id,
@@ -3002,9 +3030,9 @@ class CrawlerManager:
                     # A780 (D2): the GCS tar this fallback adopts as the crawl's own
                     # archive (gcs_tar_stale unset) stands as the run's archive too.
                     if job_info.get("run_id") and os.path.exists(download_path):
-                        await anyio.to_thread.run_sync(
-                            self._publish_run_archive, download_path, crawl_id, job_info["run_id"])
-                        await self._record_run_archive(crawl_id, job_info["run_id"])
+                        if await self._publish_run_archive_with_marker(
+                                download_path, crawl_id, job_info["run_id"]):
+                            await self._record_run_archive(crawl_id, job_info["run_id"])
                     self.cleanup_temp_download(crawl_id)
                     await self._mark_as_archived(crawl_id)
                     logger.info(f"Archive for '{crawl_id}' found in GCS. Status corrected to 'archived'.")
@@ -3161,12 +3189,13 @@ class CrawlerManager:
                     run_id = claimed_job_info.get("run_id")
                     if run_id:
                         try:
-                            await anyio.to_thread.run_sync(
-                                self._publish_run_archive, staging_ready, crawl_id, run_id)
+                            published = await self._publish_run_archive_with_marker(
+                                staging_ready, crawl_id, run_id)
                         except BaseException:
                             await anyio.to_thread.run_sync(_abort_after_tar, staging_ready)
                             raise
-                        await self._record_run_archive(crawl_id, run_id)
+                        if published:
+                            await self._record_run_archive(crawl_id, run_id)
                     await anyio.to_thread.run_sync(_publish_archive, staging_ready)
                     logger.info(f"Successfully archived crawl '{crawl_id}' ({archive_size} bytes).")
 
@@ -3260,6 +3289,33 @@ class CrawlerManager:
             raise
         logger.info(f"RUN_ARCHIVE_PUBLISHED crawl_id={crawl_id} run_id={run_id} path={target}")
         return target
+
+    async def _publish_run_archive_with_marker(self, source_tar: str, crawl_id: str, run_id: str) -> bool:
+        """I1 : publie le tar par run SEULEMENT après avoir posé, puis relu, le marqueur
+        run_archive_pending = '{crawl_id}__run__{run_id}' sur le blob (relu frais comme
+        _record_run_archive : blob absent ou autre run_id => rien d'écrit, rien de publié).
+
+        Le marqueur relu est la preuve qu'un tar de ce run peut exister ; cache_service.set_json
+        avale ses exceptions, donc l'écriture seule ne prouve rien. Sans marqueur confirmé, aucun
+        tar de ce run n'est publié : une relance qui garde le run ne republie jamais sous lui un
+        tar déjà publié. Rend True si le tar a été publié. Une exception de copie se propage."""
+        job_key = f"{CRAWL_JOB_PREFIX}{crawl_id}"
+        fresh_job_info = await cache_service.get_json(job_key)
+        if not fresh_job_info or fresh_job_info.get("run_id") != run_id:
+            logger.warning(
+                f"RUN_ARCHIVE_NOT_RECORDED crawl_id={crawl_id} run_id={run_id} "
+                f"reason=job_absent_or_other_run"
+            )
+            return False
+        name = self.run_archive_name(crawl_id, run_id)
+        fresh_job_info["run_archive_pending"] = name
+        await cache_service.set_json(job_key, fresh_job_info)
+        confirmed = await cache_service.get_json(job_key)
+        if not confirmed or confirmed.get("run_archive_pending") != name:
+            logger.warning(f"RUN_ARCHIVE_PENDING_NOT_RECORDED crawl_id={crawl_id} run_id={run_id}")
+            return False
+        await anyio.to_thread.run_sync(self._publish_run_archive, source_tar, crawl_id, run_id)
+        return True
 
     async def _record_run_archive(self, crawl_id: str, run_id: str) -> None:
         """Write run_archive = '{crawl_id}__run__{run_id}' on the job blob, re-read

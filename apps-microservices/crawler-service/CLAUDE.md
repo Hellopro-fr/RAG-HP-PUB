@@ -232,6 +232,11 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   daemon rescans that dir each cycle with a fresh retry count, and the guard sees it pending. Then retry. Blobs without
   `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
   `POST /archive/{crawl_id}` (409 already archived): no override exists (A780).
+- `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
+  `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
+  before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
+  rewrote, as after a stash resume. Uncertain case (`missing` with `run_archive_pending`, or `dead_letter`) ⇒ new run +
+  WARN `PREVIOUS_RUN_ARCHIVE_UNCERTAIN`; the old tar is never republished under the old run.
 - Host tools that LIST `crawls/` see run tars as extra ids `{crawl_id}__run__{run_id}`:
   `tools/verify_archives_in_gcs.sh` adds them to the allowlist (harmless: lookups are by crawl_id),
   `tools/gcs_archive_audit.py` inspects them too (both unchanged); `tools/build_update_mode_queue.py` skips any

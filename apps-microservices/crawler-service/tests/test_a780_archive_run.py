@@ -222,6 +222,97 @@ async def test_archive_gcs_fallback_tar_stands_as_run_tar(monkeypatch, tmp_path)
     m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
 
 
+# I1 : le marqueur run_archive_pending est posé, puis relu, AVANT toute copie d'un tar par run.
+
+def _redis_store(job):
+    """Blob Redis simulé : get_json rend une copie, set_json remplace le contenu."""
+    store = dict(job)
+
+    async def _set(key, value, *args, **kwargs):
+        store.clear()
+        store.update(value)
+
+    cache = crawler_manager.cache_service
+    cache.get_json = AsyncMock(side_effect=lambda key: dict(store))
+    cache.set_json = AsyncMock(side_effect=_set)
+    return store
+
+
+def _arm_route(monkeypatch, tmp_path, route, job):
+    """Les trois voies d'archive_crawl qui publient un tar par run."""
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    if route == "pending_local":
+        (archives / "900.tar.gz").write_bytes(b"pending-crawl-tar")
+    elif route == "gcs":
+        downloaded = tmp_path / "dl.tar.gz"
+        downloaded.write_bytes(b"gcs-crawl-tar")
+        m._retrieve_from_gcs_daemon = AsyncMock(return_value=str(downloaded))
+    return m, archives
+
+
+ROUTES = ["fresh", "pending_local", "gcs"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_marker_is_recorded_before_the_run_tar_copy(monkeypatch, tmp_path, route):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _arm_route(monkeypatch, tmp_path, route, job)
+    store = _redis_store(job)
+    seen = []
+    real_publish = m._publish_run_archive
+
+    def _spy(source, crawl_id, run_id):
+        seen.append(store.get("run_archive_pending"))
+        return real_publish(source, crawl_id, run_id)
+
+    m._publish_run_archive = _spy
+    await m.archive_crawl(job)
+    assert seen == [RUN_NAME]
+    assert (archives / f"{RUN_NAME}.tar.gz").exists()
+    m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ROUTES)
+async def test_marker_not_read_back_publishes_no_run_tar_and_archives_on(
+        monkeypatch, tmp_path, route, caplog):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, archives = _arm_route(monkeypatch, tmp_path, route, job)
+    cache = crawler_manager.cache_service
+    cache.get_json = AsyncMock(side_effect=lambda key: dict(job))
+    cache.set_json = AsyncMock()  # écriture « faite » mais avalée : la relecture ne la voit pas
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] in ("pending_upload", "already_in_gcs")
+    assert not (archives / f"{RUN_NAME}.tar.gz").exists()
+    m._record_run_archive.assert_not_awaited()
+    m._mark_as_archived.assert_awaited_once_with("900")
+    assert f"RUN_ARCHIVE_PENDING_NOT_RECORDED crawl_id=900 run_id={RUN_ID}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_marker_skipped_when_blob_carries_another_run(monkeypatch, tmp_path, caplog):
+    job = _finished_job(tmp_path, run_id=OTHER_RUN_ID)  # le blob a été repris par un autre lancement
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    store = _redis_store(job)
+    src = tmp_path / "src.tar.gz"
+    src.write_bytes(b"x")
+    assert await m._publish_run_archive_with_marker(str(src), "900", RUN_ID) is False
+    assert not (archives / f"{RUN_NAME}.tar.gz").exists()
+    assert "run_archive_pending" not in store
+    assert "RUN_ARCHIVE_NOT_RECORDED" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_marker_skipped_when_blob_absent(monkeypatch, tmp_path):
+    m, archives = _archive_manager(monkeypatch, tmp_path, _finished_job(tmp_path, run_id=RUN_ID))
+    crawler_manager.cache_service.get_json = AsyncMock(return_value=None)
+    src = tmp_path / "src.tar.gz"
+    src.write_bytes(b"x")
+    assert await m._publish_run_archive_with_marker(str(src), "900", RUN_ID) is False
+    assert not (archives / f"{RUN_NAME}.tar.gz").exists()
+
+
 @pytest.mark.asyncio
 async def test_dropdata_refused_when_previous_run_tar_missing(monkeypatch, tmp_path):
     prior = {"crawl_id": "900", "status": "archived", "run_id": RUN_ID}

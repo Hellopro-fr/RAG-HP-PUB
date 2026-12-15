@@ -77,6 +77,33 @@ def test_resolve_plain_resume_creates_run():
     assert run_id != KNOWN_RUN and RUN_ID_RE.match(run_id)
 
 
+# I1 : une relance sans dropdata d'un crawl `finished` jamais archivé garde son run_id,
+# sur preuve positive (état `missing`, ni run_archive ni run_archive_pending).
+
+def test_resolve_plain_resume_missing_without_marker_keeps_run():
+    prior = {"status": "finished", "run_id": KNOWN_RUN}
+    assert crawler_manager._resolve_run_id(
+        NOW, False, None, prior, False, prior_run_archive_state="missing") == KNOWN_RUN
+
+
+@pytest.mark.parametrize("prior, state, dropdata", [
+    ({"status": "finished", "run_id": KNOWN_RUN, "run_archive_pending": "x"}, "missing", False),
+    ({"status": "finished", "run_id": KNOWN_RUN, "run_archive": "x"}, "missing", False),
+    ({"status": "finished", "run_id": KNOWN_RUN}, "dead_letter", False),
+    ({"status": "finished", "run_id": KNOWN_RUN}, "local", False),
+    ({"status": "finished", "run_id": KNOWN_RUN}, "uploaded", False),
+    ({"status": "stopped", "run_id": KNOWN_RUN}, "not_archivable", False),
+    ({"status": "archived", "run_id": KNOWN_RUN}, "missing", False),
+    ({"status": "finished", "run_id": KNOWN_RUN}, "missing", True),
+    ({"status": "finished"}, "no_run_id", False),
+], ids=["pending", "recorded", "dead_letter", "local", "uploaded", "stopped",
+        "archived", "dropdata", "no_run_id"])
+def test_resolve_plain_resume_other_states_create_run(prior, state, dropdata):
+    run_id = crawler_manager._resolve_run_id(
+        NOW, False, None, prior, dropdata, prior_run_archive_state=state)
+    assert run_id != KNOWN_RUN and RUN_ID_RE.match(run_id)
+
+
 # --- start_crawl / OOM relaunch -------------------------------------------------
 
 def _setup(monkeypatch, tmp_path, get_json_return):
@@ -133,7 +160,8 @@ async def test_start_writes_run_id_in_job_data(monkeypatch, tmp_path):
 async def test_two_starts_get_two_runs(monkeypatch, tmp_path):
     seen = []
     for _ in range(2):
-        prior = {"crawl_id": "900", "status": "finished", "run_id": KNOWN_RUN}
+        # I1 : `archived` (et non plus `finished`) — un crawl `finished` jamais archivé garde son run
+        prior = {"crawl_id": "900", "status": "archived", "run_id": KNOWN_RUN}
         manager, cache_mocks = _setup(monkeypatch, tmp_path, prior)
         with pytest.raises(_Sentinel):
             await _start(manager, {})
@@ -162,6 +190,78 @@ async def test_start_stash_resume_keeps_run_id(monkeypatch, tmp_path):
         await _start(manager, {})
     manager.unstash_crawl.assert_awaited_once()
     assert _written_run_ids(cache_mocks)[0] == KNOWN_RUN
+
+
+def _archives_dir(monkeypatch, tmp_path):
+    archives = tmp_path / "archives"
+    archives.mkdir(exist_ok=True)
+    monkeypatch.setattr(settings, "ARCHIVES_SHARED_PATH", str(archives))
+    return archives
+
+
+def _prior_finished(**extra):
+    prior = {"crawl_id": "900", "status": "finished", "domain": "x.fr", "run_id": KNOWN_RUN}
+    prior.update(extra)
+    return prior
+
+
+@pytest.mark.asyncio
+async def test_start_plain_resume_missing_without_marker_keeps_run(monkeypatch, tmp_path, caplog):
+    _archives_dir(monkeypatch, tmp_path)
+    manager, cache_mocks = _setup(monkeypatch, tmp_path, _prior_finished())
+    with pytest.raises(_Sentinel):
+        await _start(manager, {})
+    assert _written_run_ids(cache_mocks)[0] == KNOWN_RUN
+    assert "PREVIOUS_RUN_ARCHIVE_UNCERTAIN" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_start_plain_resume_missing_with_pending_marker_creates_run_and_warns(
+        monkeypatch, tmp_path, caplog):
+    _archives_dir(monkeypatch, tmp_path)
+    prior = _prior_finished(run_archive_pending=f"900__run__{KNOWN_RUN}")
+    manager, cache_mocks = _setup(monkeypatch, tmp_path, prior)
+    with pytest.raises(_Sentinel):
+        await _start(manager, {})
+    run_id = _written_run_ids(cache_mocks)[0]
+    assert run_id != KNOWN_RUN and RUN_ID_RE.match(run_id)
+    assert (f"PREVIOUS_RUN_ARCHIVE_UNCERTAIN crawl_id=900 run_id={KNOWN_RUN} "
+            f"state=missing pending=True") in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_start_plain_resume_dead_letter_creates_run_and_warns(monkeypatch, tmp_path, caplog):
+    archives = _archives_dir(monkeypatch, tmp_path)
+    (archives / "dead_letter").mkdir()
+    (archives / "dead_letter" / f"900__run__{KNOWN_RUN}.tar.gz").write_bytes(b"x")
+    manager, cache_mocks = _setup(monkeypatch, tmp_path, _prior_finished())
+    with pytest.raises(_Sentinel):
+        await _start(manager, {})
+    run_id = _written_run_ids(cache_mocks)[0]
+    assert run_id != KNOWN_RUN and RUN_ID_RE.match(run_id)
+    assert (f"PREVIOUS_RUN_ARCHIVE_UNCERTAIN crawl_id=900 run_id={KNOWN_RUN} "
+            f"state=dead_letter pending=False") in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_start_plain_resume_uploaded_creates_run_without_warning(monkeypatch, tmp_path, caplog):
+    _archives_dir(monkeypatch, tmp_path)
+    prior = _prior_finished(run_archive=f"900__run__{KNOWN_RUN}")
+    manager, cache_mocks = _setup(monkeypatch, tmp_path, prior)
+    with pytest.raises(_Sentinel):
+        await _start(manager, {})
+    assert _written_run_ids(cache_mocks)[0] != KNOWN_RUN
+    assert "PREVIOUS_RUN_ARCHIVE_UNCERTAIN" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_start_plain_resume_stopped_creates_run_without_warning(monkeypatch, tmp_path, caplog):
+    _archives_dir(monkeypatch, tmp_path)
+    manager, cache_mocks = _setup(monkeypatch, tmp_path, _prior_finished(status="stopped"))
+    with pytest.raises(_Sentinel):
+        await _start(manager, {})
+    assert _written_run_ids(cache_mocks)[0] != KNOWN_RUN
+    assert "PREVIOUS_RUN_ARCHIVE_UNCERTAIN" not in caplog.text
 
 
 @pytest.mark.asyncio
