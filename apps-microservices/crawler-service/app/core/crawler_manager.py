@@ -64,6 +64,29 @@ import socket as _socket
 REPLICA_ID = f"{_socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 
 
+def _new_run_id(now: datetime) -> str:
+    """A780 (D3) : run_id d'un lancement, `YYYYMMDDTHHMMSSZ-<8 hex>` (UTC, 25 caractères).
+
+    `now` est l'heure UTC naïve de start_crawl (datetime.utcnow())."""
+    return f"{now.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+
+
+def _resolve_run_id(now: datetime, is_restart: bool, carry_run_id: Optional[str],
+                    prior_job_info: Optional[dict], dropdata: Any) -> str:
+    """A780 (D3) : run_id du lancement en cours.
+
+    - relance OOM (is_restart) : le run d'origine, transmis par carry_run_id ;
+    - reprise d'un crawl stashé (même prédicat que l'unstash de start_crawl :
+      stashed_at présent, pas de dropdata) : le run du blob précédent ;
+    - tout autre lancement, y compris une reprise sur données locales : un run neuf.
+    Un run à conserver absent (blob antérieur à A780) donne un run neuf."""
+    if is_restart:
+        return carry_run_id or _new_run_id(now)
+    if prior_job_info and prior_job_info.get("stashed_at") and not dropdata:
+        return prior_job_info.get("run_id") or _new_run_id(now)
+    return _new_run_id(now)
+
+
 async def _with_retry(callable_coro, *args, **kwargs):
     """Run a Redis call with bounded retry on transient connection errors.
 
@@ -434,7 +457,7 @@ class CrawlerManager:
         except Exception as e:
             logger.error(f"Failed to publish update for job '{crawl_id}': {e}", exc_info=True)
 
-    async def start_crawl(self, domain: str, start_url: str, crawl_id: str, callback_url: str, failure_callback_url: Optional[str], params: Dict[str, Any], is_restart: bool = False, oom_restart_count: int = 0, carry_gcs_tar_stale: bool = False, known_urls_gz: Optional[str] = None, known_urls_count: Optional[int] = None) -> str:
+    async def start_crawl(self, domain: str, start_url: str, crawl_id: str, callback_url: str, failure_callback_url: Optional[str], params: Dict[str, Any], is_restart: bool = False, oom_restart_count: int = 0, carry_gcs_tar_stale: bool = False, carry_run_id: Optional[str] = None, known_urls_gz: Optional[str] = None, known_urls_count: Optional[int] = None) -> str:
         # Check if a crawl with this ID is already running on this instance
         if crawl_id in self.local_processes:
             proc = self.local_processes[crawl_id]
@@ -463,8 +486,10 @@ class CrawlerManager:
         # on other replicas sees a fresh heartbeat — preventing the 60s blind
         # window between start_crawl and the first monitor-loop tick.
         now = datetime.utcnow()
+        # A780 (D3) : run_id du lancement — neuf, ou conservé (relance OOM, reprise de stash).
+        run_id = _resolve_run_id(now, is_restart, carry_run_id, prior_job_info, params.get("dropdata"))
         job_data = {
-            "crawl_id": crawl_id, "status": "starting", "domain": domain,
+            "crawl_id": crawl_id, "run_id": run_id, "status": "starting", "domain": domain,
             "start_url": start_url, "start_time": now,
             "last_heartbeat": now,
             "storage_path": job_storage_path,
@@ -895,6 +920,7 @@ class CrawlerManager:
                     job_info.get("crawl_mode", "standard"),
                     request_id=request_id,
                     failure_cause="oom_max_restarts",
+                    run_id=job_info.get("run_id"),
                 ))
             return
 
@@ -918,6 +944,7 @@ class CrawlerManager:
                 is_restart=True, # Critical: bypass concurrency check and decrement
                 oom_restart_count=restart_count + 1,
                 carry_gcs_tar_stale=bool(job_info.get("gcs_tar_stale")),
+                carry_run_id=job_info.get("run_id"),
             )
         except Exception as e:
             logger.error(f"Failed to relaunch OOM job '{crawl_id}': {e}", exc_info=True)
@@ -960,6 +987,7 @@ class CrawlerManager:
                     job_info.get("crawl_mode", "standard"),
                     request_id=request_id,
                     failure_cause="oom_relaunch_failed",
+                    run_id=job_info.get("run_id"),
                 ))
 
     def _get_or_create_failure_request_id(self, job_info: dict) -> str:
@@ -1173,13 +1201,17 @@ class CrawlerManager:
         params["request_id"] = self._get_or_create_terminal_webhook_request_id(job_info)
         await cache_service.set_json(f"{CRAWL_JOB_PREFIX}{crawl_id}", job_info)
 
+        # A780 (D3) : run du lancement, pour le BO ; absent si le blob n'en porte pas (antérieur à A780).
+        if job_info.get("run_id"):
+            params["run_id"] = job_info["run_id"]
         await self._send_webhook_with_retry(str(callback_url), params, crawl_id, "success")
 
     async def _send_failure_webhook(self, url: str, crawl_id: str, domain: str, exit_code: int,
                                     crawl_mode: str = "standard",
                                     request_id: Optional[str] = None,
                                     shutdown: bool = False,
-                                    failure_cause: Optional[str] = None):
+                                    failure_cause: Optional[str] = None,
+                                    run_id: Optional[str] = None):
         # We process failures for both standard and update modes now
         # Determine message_erreur_crawling and failure_cause from exit code
         classified_message, classified_cause = self._classify_exit_code(exit_code)
@@ -1194,6 +1226,9 @@ class CrawlerManager:
         }
         if final_failure_cause is not None:
             params["failure_cause"] = final_failure_cause
+        # A780 (D3) : run du lancement ; absent si l'appelant n'en a pas.
+        if run_id:
+            params["run_id"] = run_id
         if request_id:
             params["request_id"] = request_id
 
@@ -1261,6 +1296,10 @@ class CrawlerManager:
             "timestamp": datetime.utcnow().isoformat(),
             "message_erreur_crawling": self._map_error_to_message(is_error) if is_error else ""
         }
+
+        # A780 (D3) : run du lancement, comme le webhook de succès.
+        if job_info.get("run_id"):
+            params["run_id"] = job_info["run_id"]
 
         # PW-A: same shared request_id as the success webhook (a force-finish stop after a
         # natural success must dedupe against it on the PHP side); persist for replays.
@@ -1442,6 +1481,7 @@ class CrawlerManager:
                     exit_code,
                     job_info.get("crawl_mode", "standard"),
                     request_id=request_id,
+                    run_id=job_info.get("run_id"),
                 ))
 
             # --- CLEANUP RESTORED PREVIOUS CRAWL DATA ---
@@ -1560,6 +1600,7 @@ class CrawlerManager:
                 job_info.get("crawl_mode", "standard"),
                 request_id=request_id,
                 failure_cause="force_finished",
+                run_id=job_info.get("run_id"),
             ))
         else:
             asyncio.create_task(self._send_stop_webhook(job_info, target_status))
@@ -1633,6 +1674,9 @@ class CrawlerManager:
                 snapshot_data["downloaded_at"] = job_info.get("downloaded_at")
                 snapshot_data["finished_at"] = job_info.get("finished_at")
                 snapshot_data["size_bytes"] = job_info.get("size_bytes")
+                # A780 (D3) : run_id de Redis ; un blob reconstruit depuis le disque (sans
+                # run_id) garde celui que le snapshot a figé à l'archivage.
+                snapshot_data["run_id"] = job_info.get("run_id") or snapshot_data.get("run_id")
                 logger.info(
                     f"Loaded status from snapshot for crawl '{crawl_id}' (status: {job_info['status']}).")
                 return CrawlStatus(**snapshot_data)
@@ -1708,6 +1752,7 @@ class CrawlerManager:
             size_bytes=job_info.get("size_bytes"),
             queue_total=queue_total,
             queue_remaining=queue_remaining,
+            run_id=job_info.get("run_id"),
         )
         # --- END: ENHANCED STATS CALCULATION ---
         
@@ -2323,6 +2368,7 @@ class CrawlerManager:
                         request_id=failure_request_id,
                         shutdown=True,
                         failure_cause="service_shutdown",
+                        run_id=job_info.get("run_id"),
                     )
             else:
                  logger.warning(f"Could not find job '{crawl_id}' in Redis during shutdown or it was not in 'running' state.")
@@ -4251,6 +4297,7 @@ class CrawlerManager:
                                 job_data.get("crawl_mode", "standard"),
                                 request_id=reconcile_request_id,
                                 failure_cause="stale_detected",
+                                run_id=job_data.get("run_id"),
                             ))
 
                         stale_jobs_count += 1

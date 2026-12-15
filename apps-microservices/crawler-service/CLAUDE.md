@@ -411,6 +411,38 @@ Every sender persists `job_info` via `cache_service.set_json` before sending so 
 replay reuses the same id. BO dedupes via `is_duplicate_crawler_webhook(request_id, 'success')`
 for success+stop and `'failure'` for failures, into the `crawler_webhook_dedup` table.
 
+## Run identity — `run_id` (A780)
+
+Every launch of a crawl carries a `run_id` = `YYYYMMDDTHHMMSSZ-<8 hex>` (UTC start time plus
+8 random hex, 25 characters), built by `_new_run_id()` and chosen in `start_crawl()` by
+`_resolve_run_id()`:
+
+- OOM relaunch (`is_restart=True`): `_relaunch_oom_crawl` passes
+  `carry_run_id=job_info["run_id"]`; the run is kept, like `carry_gcs_tar_stale`.
+- Resume of a stashed crawl (prior blob has `stashed_at`, no `dropdata`; the same predicate
+  as the resume-on-start unstash): the prior blob's `run_id` is kept.
+- Any other start, including a relaunch of the same `crawl_id` with `dropdata=false` on
+  local data: a new `run_id`. A run to keep that is missing (blob written before A780): a
+  new `run_id`.
+
+Where it is exposed:
+
+- `job_data["run_id"]` in the Redis blob `crawl_job:{id}`.
+- `CrawlStatus.run_id` on `GET /status` and `GET /status/{crawl_id}`, on both paths of
+  `get_status()`: the computed path reads Redis; the `_status_snapshot.json` path takes the
+  Redis value first and keeps the snapshot's own value when the blob has none.
+- A `run_id` query parameter on the success, stop and failure webhooks, absent when the blob
+  has none. It is part of the stored params of a failed callback, so a replay carries it.
+  `_send_failure_webhook()` takes it as a `run_id` kwarg: every caller passes
+  `job_info.get("run_id")` (`tests/test_a780_run_id.py` checks all call sites).
+
+Limit: a blob rebuilt from disk (`POST /reindex-storage`, `get_job_or_recover`) carries no
+`run_id`; its status shows the snapshot's value if one exists, else null.
+
+The crawler process (Node) does not receive the `run_id`.
+
+Tests: `tests/test_a780_run_id.py`.
+
 ## Exit Codes (Node.js → Python)
 
 | Code | Meaning | Python Behavior |
