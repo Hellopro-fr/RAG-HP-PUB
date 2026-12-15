@@ -8,8 +8,8 @@ Branch: `feat/leexi-protected-group`, created from `feat/leexi-access-level` (F2
 On the Leexi MCP server, several people have F2 level `all`. They must not read the calls of the managers (the "Boss" group), except the calls they took part in. The organisation has three groups:
 
 - **Boss**: sees every call.
-- **Admin**: sees every call, except a call where a Boss speaks and the Admin does not.
-- **User**: sees only the calls where they speak (F2 default `self`).
+- **Admin**: sees every call, except a call that a Boss is part of and the Admin is not.
+- **User**: sees only the calls they are part of (F2 default `self`).
 
 A group is an organisation membership, not a privilege. A Boss can be a read-only gateway user.
 
@@ -29,9 +29,18 @@ A group is an organisation membership, not a privilege. A Boss can be a read-onl
 For a request to a Leexi server that has a protected group G:
 
 - Requester **in G** → no extra filter. Their F2 level applies.
-- Requester **not in G** → a call is *protected* when a member of G speaks in it. A protected call is visible only when the requester also speaks in it. This filter is AND-ed with the F2 allow-list.
+- Requester **not in G** → a call is *protected* when a member of G is part of it. A protected call is visible only when the requester is part of it too. This filter is AND-ed with the F2 allow-list.
 
-"Speaks in" = the call's `speakers[].uuid`. When a call has no speaker UUIDs, `owner_uuid` (or `owner.uuid` / `user.uuid`) is used, the same as F2 (`checkCallParticipantAllowed`).
+**"Part of a call"** (decided by the user on 2026-12-15, after the TODO 6 review) = the call's `owner` plus its `participating_users[].uuid`. Speaking is not required. `speakers[].uuid` is **not** used as a user id: Leexi's public docs give the same person one id in `owner` / `participating_users` and another in `speakers`.
+
+When the protection is active, a call is decided in this order:
+1. `participating_users` missing, null, not an array, or with an entry that has no `uuid` → refused.
+2. The requester is part of the call → visible.
+3. A member of G is part of the call → refused.
+4. `speakers` present but unreadable, or a speaker whose `is_user` is not `false` and who matches no participant (owner or `participating_users`) by uuid or by email → refused, because an unknown staff member speaks. A speaker with `is_user: false` is external and is ignored.
+5. Otherwise → visible.
+
+UUIDs and emails are compared case-insensitively; an empty value never matches.
 
 The requester is:
 
@@ -43,7 +52,7 @@ The requester is:
 | Header | Value | Meaning |
 |---|---|---|
 | `X-Leexi-Protected-Participants` | comma-separated Leexi user UUIDs | Absent or empty: no protection. |
-| `X-Leexi-Requester-UUID` | one Leexi user UUID | Absent or empty: the requester speaks in no call, so every protected call is hidden. |
+| `X-Leexi-Requester-UUID` | one Leexi user UUID | Absent or empty: the requester is part of no call, so every protected call is hidden. |
 
 The F2 header `X-Leexi-Allowed-Participants` keeps its meaning. On any lookup error for the group or its members, the gateway sends the F2 deny sentinel `00000000-0000-0000-0000-000000000000` in `X-Leexi-Allowed-Participants` (fail closed).
 
@@ -88,14 +97,14 @@ Each membership or protected-group change logs one line: `[groups] <actor> added
 Leexi's `GET /calls` has no "exclude participant" filter (`internal/leexi/client.go`, `SearchCalls` sends only `participating_user_uuid[]`). So, only when `X-Leexi-Protected-Participants` is non-empty:
 
 1. Fetch the requested page.
-2. For each item in `data`: decide with its `speakers`/owner. If the item has no speaker UUID, fetch the call with `GetCall` and decide on it, even when the item has an owner (the owner alone would miss a Boss who speaks in someone else's call). If that fails, drop the item (fail closed).
-3. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
+2. For each item in `data`: apply the rule of §3. If the item has no `participating_users` array, or no `speakers`, fetch the call with `GetCall` and decide on that. If it still cannot be decided, or the fetch fails, drop the item (fail closed).
+3. `page` is clamped to at least 1 and `items` to 1–100 (Leexi's documented maximum), so a short page really is the last one. Keep visible items. While fewer than `items` are kept and Leexi returned a full page, fetch the next page. Stop after 5 extra pages (`ponytail:` ceiling; raise if real searches come back short).
 4. Use whole Leexi pages: never cut `data` at `items`, so it can hold more than `items` calls (fewer than 2 × `items`). Return `{"data": [...kept], "page": <requested page>, "items": <requested items>, "next_page": <last fetched page + 1, or null when Leexi has no more>}`. The client continues from `next_page`, so no call is repeated or skipped. When the 5-page ceiling stops the search, `next_page` is set even if `data` is short or empty. The tool description tells the client to use `next_page`. Leexi's own pagination and total fields are **not** returned, so hidden calls do not leak through totals. Accepted limit: a client can still estimate how many calls were hidden from the pages read versus the calls returned; it learns a number only.
 5. A response without a top-level `data` array → tool error (fail closed).
 
 Without the header, search returns Leexi's raw JSON unchanged (F2 behaviour).
 
-Note: the field names of the Leexi list response were not checked against production. The rule is safe for any shape, but check one real response before deployment: if list items have no speakers, each item costs one extra `GET /calls/{uuid}` (up to about 600 for items=100 over 6 pages).
+Note: the field names of the Leexi list response were not checked against production. **Before deployment, compare real calls with `GET /users`** (read-only check, card q-fa069007): the rule of §3 rests on Leexi's docs only. If list items have no participants or no speakers, each item costs one extra `GET /calls/{uuid}` (up to about 600 for items=100 over 6 pages).
 
 ## 8. Out of scope
 
@@ -272,13 +281,14 @@ Scope: in — read the two headers, the rule of §3, the search of §7, tests / 
 Where: `apps-microservices/mcp-leexi-service/internal/transport/scope.go` (parse headers into the context like `AllowedParticipantsHeader`), `internal/tools/calls.go` + `calls_test.go`, `CLAUDE.md` of the service.
 Contract:
 - `transport.ProtectionFromContext(ctx) (protected []string, requester string, active bool)`; `active` = protected header non-empty. An unusable header gives `active` with an empty list, and every call is refused.
-- `checkCallProtected(ctx, call) error`: nil when not active, when no protected UUID speaks, or when the requester speaks; else error "call involves a protected participant". Same speakers/owner extraction as `checkCallParticipantAllowed`; a call with neither → error (fail closed).
+- `checkCallProtected(ctx, call) error`: nil when not active; otherwise the five steps of §3, in that order. Step 3 returns "call involves a protected participant"; steps 1 and 4 return "call participants could not be determined; access denied by the protected group".
+- Repeated protected or requester headers are joined (`r.Header.Values`) before parsing; more than one requester value → no requester.
 - `handleGetCallTranscript` and `handleGetCallSummary` call it after `checkCallParticipantAllowed`.
 - `handleSearchCalls`: spec §7 when active; unchanged otherwise.
-Approach: reuse `extractSpeakerUUIDs` / `extractOwnerUUID`. Mark the 5-page ceiling with a `ponytail:` comment.
+Approach: one helper returns the participants of a call (owner + `participating_users`), so TODO 8 can reuse it. Do not change `checkCallParticipantAllowed` here. Mark the 5-page ceiling with a `ponytail:` comment.
 Config / env: none.
 
-Done when: tests cover: not active; protected speaker + requester absent → refused; requester speaks → allowed; owner fallback; no participants → refused; search drops protected items, refills from the next page, stops at 5 extra pages, fetches a call when an item has no speakers, drops an item whose fetch fails, output has no Leexi total, following `next_page` returns every visible call exactly once, `next_page` is null at the end and set at the 5-page ceiling, missing `data` → error.
+Done when: tests cover: not active; each of the five steps of §3; a fixture shaped like Leexi's docs (speaker uuid different from the user uuid); Boss owns but is not in `participating_users` → refused; speakers as plain strings, a non-string uuid, or a name without uuid and email → refused; repeated headers; search drops protected items, refills from the next page, stops at 5 extra pages, fetches a call when an item has no `participating_users` or no `speakers`, clamps `page` and `items`, drops an item whose fetch fails, output has no Leexi total, following `next_page` returns every visible call exactly once, `next_page` is null at the end and set at the 5-page ceiling, missing `data` → error.
 How to test: `go test ./...` in `mcp-leexi-service` (fake Leexi HTTP server like the existing tests).
 
 Checklist before commit:
@@ -308,3 +318,31 @@ How to test: read it against spec §3–§6.
 Checklist before commit:
 - [ ] Bullets match the code that shipped
 - [ ] Commit references F3 TODO 7
+
+### TODO 8 — mcp-leexi-service: F2 participant check and complete user list
+Owner: claude          Status: todo
+Depends on: TODO 6 (its participants helper)
+Can run in parallel with: TODO 5, TODO 7
+Difficulty: D2 — access control, small change
+Touches: auth, personal-data, external-api
+Estimate: S — uncertainty: low
+
+Context: the F2 check (`checkCallParticipantAllowed`) compares user UUIDs with `speakers[].uuid`, which are probably other ids, so `self` and `team` users may be refused their own transcripts. Separately, `FetchAllUsers` can return a partial user list without an error; a missing Boss would then not be protected (found in the TODO 3 review).
+Goal: F2 uses the same "part of a call" as §3, and a user list that may be incomplete is an error.
+Scope: in — those two functions and their tests / out — the gateway, the F3 rule.
+
+Where: `apps-microservices/mcp-leexi-service/internal/tools/calls.go`, the file that holds `FetchAllUsers`, their tests, `CLAUDE.md` of the service.
+Contract:
+- `checkCallParticipantAllowed`: allowed when at least one allowed UUID is the owner or in `participating_users`; otherwise refused. No participant can be read → refused. The refusal text names no UUID.
+- `FetchAllUsers`: a response without a `data` array → error. Read pages until an empty page, not until a short page. Keep a page ceiling; reaching it → error.
+Approach: reuse the helper of TODO 6. Delete `extractSpeakerUUIDs` if nothing uses it any more.
+Config / env: none.
+
+Done when: tests cover: docs-shaped call allowed for a participant and refused for others; owner only; no participants; a page without `data` → error; a short page followed by a full one is read to the end; the ceiling → error.
+How to test: `go test ./...` in `mcp-leexi-service`.
+
+Checklist before commit:
+- [ ] Tests first
+- [ ] `go test ./...`, `go vet ./...` clean
+- [ ] Service CLAUDE.md states the rule
+- [ ] Commit references F3 TODO 8 and F2
