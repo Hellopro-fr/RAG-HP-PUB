@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -15,6 +16,16 @@ import (
 // safely without ambiguity.
 const AllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 
+// Protected-group headers set by the gateway. ProtectedParticipantsHeader lists
+// the Leexi users whose calls are hidden, except the calls that the user of
+// RequesterUUIDHeader is part of too. An absent protected list means no protection.
+const (
+	ProtectedParticipantsHeader = "X-Leexi-Protected-Participants"
+	RequesterUUIDHeader         = "X-Leexi-Requester-UUID"
+)
+
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
 // ctxKey is an unexported type for context keys defined in this package so
 // collisions with keys defined elsewhere are impossible.
 type ctxKey int
@@ -22,7 +33,27 @@ type ctxKey int
 const (
 	allowedParticipantsKey ctxKey = iota
 	restrictedKey
+	protectionKey
 )
+
+type protection struct {
+	protected []string
+	requester string
+}
+
+// WithProtection attaches an active protection to ctx. An empty protected list
+// means the gateway sent an unusable list: callers must refuse every call.
+func WithProtection(ctx context.Context, protected []string, requester string) context.Context {
+	return context.WithValue(ctx, protectionKey, protection{protected, requester})
+}
+
+// ProtectionFromContext returns the protected UUIDs and the requester's UUID
+// (empty when unknown or ambiguous). active is false when no protection was declared. Active
+// with an empty list means "refuse every call", like AllowedParticipantsFromContext.
+func ProtectionFromContext(ctx context.Context) (protected []string, requester string, active bool) {
+	p, active := ctx.Value(protectionKey).(protection)
+	return p.protected, p.requester, active
+}
 
 // withAllowedParticipants embeds the parsed allowed-participants slice in the
 // context. The "restricted" flag is stored separately so a deny-all scope
@@ -68,18 +99,41 @@ func parseAllowedParticipantsHeader(h string) []string {
 	return out
 }
 
-// enrichRequestContext reads the allowed-participants header from r and returns
-// a new context carrying that slice. Safe to call on every transport entry point.
+// parseProtectedParticipantsHeader returns an empty list when any entry is not a
+// UUID. A bad entry in an allow-list only denies more; here it would match
+// nobody and silently expose that person's calls.
+func parseProtectedParticipantsHeader(h string) []string {
+	uuids := parseAllowedParticipantsHeader(h)
+	for _, u := range uuids {
+		if !uuidRe.MatchString(u) {
+			return nil
+		}
+	}
+	return uuids
+}
+
+// enrichRequestContext reads the allowed-participants and protected-group
+// headers from r and returns a new context carrying them. Safe to call on every
+// transport entry point.
 // When the header is absent the context is returned unchanged (unrestricted).
 // When the header is present (even if it parsed to zero valid UUIDs) the
 // context is flagged as restricted — preserving fail-closed semantics.
 func enrichRequestContext(r *http.Request) context.Context {
+	ctx := r.Context()
+	// Repeated headers are joined, so that no protected user is missed.
+	if raw := strings.Join(r.Header.Values(ProtectedParticipantsHeader), ","); raw != "" {
+		requester := ""
+		if ids := parseAllowedParticipantsHeader(strings.Join(r.Header.Values(RequesterUUIDHeader), ",")); len(ids) == 1 {
+			requester = ids[0]
+		}
+		ctx = WithProtection(ctx, parseProtectedParticipantsHeader(raw), requester)
+	}
 	raw := r.Header.Get(AllowedParticipantsHeader)
 	if raw == "" {
-		return r.Context()
+		return ctx
 	}
 	participants := parseAllowedParticipantsHeader(raw)
-	return withAllowedParticipants(r.Context(), participants, true)
+	return withAllowedParticipants(ctx, participants, true)
 }
 
 // WithAllowedParticipantsForTest is exported so tests in sibling packages can

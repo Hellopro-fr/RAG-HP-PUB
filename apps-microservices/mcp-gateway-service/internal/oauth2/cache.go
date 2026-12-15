@@ -51,6 +51,9 @@ type CachedClient struct {
 	ZohoAllowedEmails []string
 	ZohoCreatorEmail  string
 
+	// CreatedBy is the client creator, set whatever the filter modes are.
+	CreatedBy string
+
 	// InjectInstructionsIntoTools mirrors db.OAuth2Client — when true the
 	// gateway appends instructions to tool descriptions instead of the
 	// initialize `instructions` field.

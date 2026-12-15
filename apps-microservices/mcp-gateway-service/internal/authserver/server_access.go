@@ -31,6 +31,13 @@ func (s *AuthServer) SetGrantChecker(g gateway.GrantChecker) {
 	s.grants = g
 }
 
+// SetAccessLevels wires the server_access_levels lookup used by the consent
+// screens: a row wins over role, grant and min_role (spec 4.3). nil (the
+// default) keeps the role-or-grant gate.
+func (s *AuthServer) SetAccessLevels(l gateway.AccessLevelLookup) {
+	s.levels = l
+}
+
 // visibleServers returns the servers the viewer may see, preserving order.
 func visibleServers(servers []db.MCPServer, policy ServerAccessPolicy, email string) []db.MCPServer {
 	if policy == nil {

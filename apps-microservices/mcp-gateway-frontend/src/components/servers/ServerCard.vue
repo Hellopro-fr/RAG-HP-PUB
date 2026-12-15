@@ -152,6 +152,14 @@
             <i class="pi pi-refresh text-sm" :class="{ 'pi-spin': discovering }" />
           </button>
           <button
+            v-if="isAdmin && server.tool_prefix === 'leexi'"
+            class="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-white/5 text-gray-500 dark:text-gray-400"
+            title="Accès"
+            @click="emit('accessLevels', server.id)"
+          >
+            <i class="pi pi-users text-sm" />
+          </button>
+          <button
             v-if="isAdmin"
             class="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-white/5 text-red-500 dark:text-error-400"
             title="Supprimer"
@@ -186,6 +194,7 @@ const emit = defineEmits<{
   details: [id: string]
   discover: [id: string]
   documentation: [id: string]
+  accessLevels: [id: string]
 }>()
 
 const discovering = ref(false)

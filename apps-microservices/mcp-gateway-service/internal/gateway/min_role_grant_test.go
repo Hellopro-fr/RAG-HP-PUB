@@ -34,7 +34,7 @@ func TestGateOrGrantAllowsEmail(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := GateOrGrantAllowsEmail(c.minRole, c.server, c.email, users, c.grants); got != c.want {
+			if got := GateOrGrantAllowsEmail(c.minRole, c.server, c.email, users, c.grants, nil); got != c.want {
 				t.Fatalf("got %t, want %t", got, c.want)
 			}
 		})
@@ -50,7 +50,7 @@ func TestFilterServersByGate_GrantShowsGatedServer(t *testing.T) {
 		{ID: "gated-2", MinRole: auth.RoleAdmin},
 	}
 
-	got := FilterServersByGate(servers, "co@hellopro.fr", users, grants)
+	got := FilterServersByGate(servers, "co@hellopro.fr", users, grants, nil)
 	if len(got) != 2 || got[0].ID != "pub-1" || got[1].ID != "gated-1" {
 		t.Fatalf("got %v, want [pub-1 gated-1]", got)
 	}

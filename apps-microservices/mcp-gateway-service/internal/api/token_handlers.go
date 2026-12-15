@@ -64,7 +64,7 @@ func (h *Handler) listTokens(w http.ResponseWriter, r *http.Request) {
 
 	resp := make([]TokenResponse, len(tokens))
 	for i, t := range tokens {
-		resp[i] = toTokenResponse(t, h.tokenRepo.DecryptToken(&t))
+		resp[i] = toTokenResponse(t, h.rawTokenFor(r, &t))
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"tokens": resp})
 }
@@ -127,6 +127,10 @@ func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
 	)
 	if lerr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": lerr.Error()})
+		return
+	}
+	if cerr := h.capLeexiScope(r.Context(), req.ServerIDs, mode, teamUUIDs, token.CreatedBy, false); cerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
 		return
 	}
 	token.LeexiFilterMode = mode
@@ -282,7 +286,7 @@ func (h *Handler) getToken(w http.ResponseWriter, r *http.Request, id string) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not your token"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string) {
@@ -322,6 +326,7 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 	// Allow rotating the Leexi ownership filter on an existing token. The
 	// creator email is read from the existing row so a non-owner cannot lift
 	// or relax the scope.
+	leexiMode, leexiTeams := existing.LeexiFilterMode, existing.LeexiAllowedTeamUUIDs
 	if req.LeexiFilter != nil {
 		mode, userUUIDs, teamUUIDs, lerr := resolveLeexiFilterForCreate(
 			r.Context(), h.leexiAdmin, req.LeexiFilter, existing.CreatedBy, false, /* scope-token path */
@@ -333,6 +338,21 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 		updates["leexi_filter_mode"] = mode
 		updates["leexi_allowed_user_uuids"] = userUUIDs
 		updates["leexi_allowed_team_uuids"] = teamUUIDs
+		leexiMode, leexiTeams = mode, teamUUIDs
+	}
+	// Cap the resulting filter whenever the request touches the Leexi scope
+	// (filter or server list), so adding the Leexi server later is capped too.
+	if req.LeexiFilter != nil || len(req.ServerIDs) > 0 {
+		scope := req.ServerIDs
+		if len(scope) == 0 {
+			for _, s := range existing.Servers {
+				scope = append(scope, s.ServerID)
+			}
+		}
+		if cerr := h.capLeexiScope(r.Context(), scope, leexiMode, leexiTeams, existing.CreatedBy, false); cerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+			return
+		}
 	}
 
 	// Symmetric handling for the Ringover filter.
@@ -460,7 +480,7 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request, id string)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 func (h *Handler) deleteToken(w http.ResponseWriter, r *http.Request, id string) {
@@ -505,7 +525,7 @@ func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request, id string)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.tokenRepo.DecryptToken(token)))
+	writeJSON(w, http.StatusOK, toTokenResponse(*token, h.rawTokenFor(r, token)))
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -523,6 +543,19 @@ func (h *Handler) isTokenOwner(r *http.Request, token *db.ScopeToken) bool {
 	}
 	userEmail := auth.UserEmailFromContext(r.Context())
 	return userEmail == token.CreatedBy
+}
+
+// rawTokenFor returns the decrypted token value only to the token's creator
+// (case-insensitive email); everyone else gets "" (the JSON key is omitted).
+// Admins can read and mutate every token row, but handing them the raw value
+// would let an admin capped to Leexi level "self" reuse another admin's wider
+// token. Applied to every response built from a stored token (list, get,
+// update, revoke); the create response is the creator's own and keeps it.
+func (h *Handler) rawTokenFor(r *http.Request, token *db.ScopeToken) string {
+	if !strings.EqualFold(token.CreatedBy, auth.UserEmailFromContext(r.Context())) {
+		return ""
+	}
+	return h.tokenRepo.DecryptToken(token)
 }
 
 // buildServerToolsResponse converts db tool rows into the API response format.

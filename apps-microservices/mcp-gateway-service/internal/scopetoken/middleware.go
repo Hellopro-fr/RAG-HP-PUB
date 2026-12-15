@@ -137,6 +137,21 @@ func EndUserEmailFromContext(ctx context.Context) (string, bool) {
 	return v, true
 }
 
+// CreatorEmailContextKey carries the credential creator's email (created_by of
+// the scope token or OAuth2 client), set for every authenticated request
+// whatever the Leexi filter mode. Used as the requester when no end user exists.
+const CreatorEmailContextKey = "scope_creator_email"
+
+// CreatorEmailFromContext returns the credential creator's email, or ("", false)
+// when absent or empty.
+func CreatorEmailFromContext(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(CreatorEmailContextKey).(string)
+	if !ok || v == "" {
+		return "", false
+	}
+	return v, true
+}
+
 // LeexiFilterContext is the runtime view of the persisted scope.
 type LeexiFilterContext struct {
 	Mode             string
@@ -339,6 +354,7 @@ func ValidateAndBuildContext(
 		if ct.ZohoFilterMode == "creator" {
 			ct.ZohoCreatorEmail = dbToken.CreatedBy
 		}
+		ct.CreatedBy = dbToken.CreatedBy
 
 		// BDD scope: flatten the join rows into a flat slice of IDs.
 		if len(dbToken.BDDTables) > 0 {
@@ -382,6 +398,9 @@ func ValidateAndBuildContext(
 			})
 		}
 		ctx = context.WithValue(ctx, AllowedInstructionsContextKey, resolved)
+	}
+	if ct.CreatedBy != "" {
+		ctx = context.WithValue(ctx, CreatorEmailContextKey, ct.CreatedBy)
 	}
 	if ct.LeexiFilterMode != "" && ct.LeexiFilterMode != "none" {
 		ctx = context.WithValue(ctx, LeexiFilterContextKey, &LeexiFilterContext{

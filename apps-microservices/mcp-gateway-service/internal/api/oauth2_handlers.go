@@ -57,7 +57,7 @@ func (h *Handler) listOAuth2Clients(w http.ResponseWriter, r *http.Request) {
 
 	resp := make([]OAuth2ClientResponse, len(clients))
 	for i, c := range clients {
-		resp[i] = toOAuth2ClientResponse(c, h.oauth2Repo.DecryptSecret(&c))
+		resp[i] = toOAuth2ClientResponse(c, h.clientSecretFor(r, &c))
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"clients": resp})
 }
@@ -111,6 +111,10 @@ func (h *Handler) createOAuth2Client(w http.ResponseWriter, r *http.Request) {
 	)
 	if lerr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": lerr.Error()})
+		return
+	}
+	if cerr := h.capLeexiScope(r.Context(), req.ServerIDs, mode, teamUUIDs, creatorEmail, true); cerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
 		return
 	}
 	client.LeexiFilterMode = mode
@@ -290,7 +294,7 @@ func (h *Handler) getOAuth2Client(w http.ResponseWriter, r *http.Request, id str
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not your client"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.oauth2Repo.DecryptSecret(client)))
+	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.clientSecretFor(r, client)))
 }
 
 func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id string) {
@@ -332,6 +336,7 @@ func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		updates["grant_types"] = &s
 	}
 
+	leexiMode, leexiTeams := existing.LeexiFilterMode, existing.LeexiAllowedTeamUUIDs
 	if req.LeexiFilter != nil {
 		mode, userUUIDs, teamUUIDs, lerr := resolveLeexiFilterForCreate(
 			r.Context(), h.leexiAdmin, req.LeexiFilter, existing.CreatedBy, true, /* OAuth2 client path */
@@ -343,6 +348,21 @@ func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		updates["leexi_filter_mode"] = mode
 		updates["leexi_allowed_user_uuids"] = userUUIDs
 		updates["leexi_allowed_team_uuids"] = teamUUIDs
+		leexiMode, leexiTeams = mode, teamUUIDs
+	}
+	// Cap the resulting filter whenever the request touches the Leexi scope
+	// (filter or server list), so adding the Leexi server later is capped too.
+	if req.LeexiFilter != nil || len(req.ServerIDs) > 0 {
+		scope := req.ServerIDs
+		if len(scope) == 0 {
+			for _, s := range existing.Servers {
+				scope = append(scope, s.ServerID)
+			}
+		}
+		if cerr := h.capLeexiScope(r.Context(), scope, leexiMode, leexiTeams, existing.CreatedBy, true); cerr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": cerr.Error()})
+			return
+		}
 	}
 
 	if req.RingoverFilter != nil {
@@ -462,7 +482,7 @@ func (h *Handler) updateOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "client not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.oauth2Repo.DecryptSecret(client)))
+	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.clientSecretFor(r, client)))
 }
 
 func (h *Handler) deleteOAuth2Client(w http.ResponseWriter, r *http.Request, id string) {
@@ -507,7 +527,7 @@ func (h *Handler) revokeOAuth2Client(w http.ResponseWriter, r *http.Request, id 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "client not found"})
 		return
 	}
-	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.oauth2Repo.DecryptSecret(client)))
+	writeJSON(w, http.StatusOK, toOAuth2ClientResponse(*client, h.clientSecretFor(r, client)))
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -538,6 +558,19 @@ func (h *Handler) isOAuth2ClientOwner(r *http.Request, client *db.OAuth2Client) 
 	}
 	userEmail := auth.UserEmailFromContext(r.Context())
 	return userEmail == client.CreatedBy
+}
+
+// clientSecretFor returns the decrypted client secret only to the client's
+// creator (case-insensitive email); everyone else gets "" (the JSON key is
+// omitted). Same rule as rawTokenFor: admins can read and mutate every client,
+// but handing them the secret would let an admin capped to Leexi level "self"
+// reuse another admin's wider client. Applied to every response built from a
+// stored client (list, get, update, revoke); the create response keeps it.
+func (h *Handler) clientSecretFor(r *http.Request, client *db.OAuth2Client) string {
+	if !strings.EqualFold(client.CreatedBy, auth.UserEmailFromContext(r.Context())) {
+		return ""
+	}
+	return h.oauth2Repo.DecryptSecret(client)
 }
 
 func buildOAuth2ServerToolsResponse(tools []db.OAuth2ClientTool) []ServerToolSelection {

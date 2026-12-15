@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/db"
+	"mcp-gateway/internal/mcp"
 	"mcp-gateway/internal/scopetoken"
 )
 
@@ -162,27 +164,27 @@ func TestFilterServersByGate(t *testing.T) {
 		return out
 	}
 
-	got := ids(FilterServersByGate(servers, "admin@hellopro.fr", users, nil))
+	got := ids(FilterServersByGate(servers, "admin@hellopro.fr", users, nil, nil))
 	if len(got) != 3 {
 		t.Fatalf("admin sees %v, want all three", got)
 	}
 
-	got = ids(FilterServersByGate(servers, "ro@hellopro.fr", users, nil))
+	got = ids(FilterServersByGate(servers, "ro@hellopro.fr", users, nil, nil))
 	if len(got) != 2 || got[0] != "pub-1" || got[1] != "pub-2" {
 		t.Fatalf("read-only sees %v, want [pub-1 pub-2]", got)
 	}
 
-	got = ids(FilterServersByGate(servers, "", users, nil))
+	got = ids(FilterServersByGate(servers, "", users, nil, nil))
 	if len(got) != 2 {
 		t.Fatalf("anonymous sees %v, want the two public servers", got)
 	}
 
-	if out := FilterServersByGate(nil, "admin@hellopro.fr", users, nil); len(out) != 0 {
+	if out := FilterServersByGate(nil, "admin@hellopro.fr", users, nil, nil); len(out) != 0 {
 		t.Fatalf("nil input produced %v", out)
 	}
 
 	allGated := []db.MCPServer{{ID: "g1", MinRole: auth.RoleAdmin}}
-	if out := FilterServersByGate(allGated, "ro@hellopro.fr", users, nil); len(out) != 0 {
+	if out := FilterServersByGate(allGated, "ro@hellopro.fr", users, nil, nil); len(out) != 0 {
 		t.Fatalf("all-gated input produced %v for a read-only viewer", out)
 	}
 }
@@ -259,4 +261,90 @@ func TestScopeTokenPathLeavesEndUserEmailUnset(t *testing.T) {
 			t.Fatalf("%s writes EndUserEmailContextKey: the scope-token path must never carry an end-user identity, or gateway.GateAllows silently stops excluding scope tokens", e.Name())
 		}
 	}
+}
+
+// TestGateLevelRow pins spec 4.3: a server_access_levels row wins over role,
+// grant and min_role, on the consent screens (GateOrGrantAllowsEmail,
+// FilterServersByGate) and on the MCP runtime (tools/list, tools/call).
+func TestGateLevelRow(t *testing.T) {
+	users := fakeUsers{"admin@hellopro.fr": auth.RoleAdmin, "ro@hellopro.fr": auth.RoleReadOnly}
+	grants := &fakeServerAuth{grants: map[string]map[string]bool{"gated-1": {"admin@hellopro.fr": true}}}
+	levels := &fakeAccessLevels{rows: map[string]string{
+		"gated-1|admin@hellopro.fr": db.AccessLevelDeny,
+		"pub-1|admin@hellopro.fr":   db.AccessLevelDeny,
+		"gated-1|ro@hellopro.fr":    db.AccessLevelSelf,
+		"gated-2|ro@hellopro.fr":    db.AccessLevelTeam,
+		"gated-3|ro@hellopro.fr":    db.AccessLevelAll,
+		"gated-4|ro@hellopro.fr":    "bogus",
+	}}
+	failing := &fakeAccessLevels{err: errors.New("db down")}
+
+	cases := []struct {
+		name, minRole, server, email string
+		levels                       AccessLevelLookup
+		want                         bool
+	}{
+		{"deny beats admin role and grant", auth.RoleAdmin, "gated-1", "admin@hellopro.fr", levels, false},
+		{"deny beats empty min_role", "", "pub-1", "admin@hellopro.fr", levels, false},
+		{"self opens a server below min_role", auth.RoleAdmin, "gated-1", "ro@hellopro.fr", levels, true},
+		{"team opens a server below min_role", auth.RoleAdmin, "gated-2", "ro@hellopro.fr", levels, true},
+		{"all opens a server below min_role", auth.RoleAdmin, "gated-3", "ro@hellopro.fr", levels, true},
+		{"unknown level denies", "", "gated-4", "ro@hellopro.fr", levels, false},
+		{"no row keeps the role rule (allow)", auth.RoleAdmin, "gated-9", "admin@hellopro.fr", levels, true},
+		{"no row keeps the role rule (deny)", auth.RoleAdmin, "gated-9", "ro@hellopro.fr", levels, false},
+		{"no row keeps a public server open", "", "pub-9", "ro@hellopro.fr", levels, true},
+		{"nil lookup keeps the role rule", auth.RoleAdmin, "gated-1", "admin@hellopro.fr", nil, true},
+		{"nil lookup keeps the deny rule", auth.RoleAdmin, "gated-1", "ro@hellopro.fr", nil, false},
+		{"lookup error denies an admin", auth.RoleAdmin, "gated-1", "admin@hellopro.fr", failing, false},
+		{"lookup error denies a public server", "", "pub-1", "ro@hellopro.fr", failing, false},
+		{"no email skips the lookup", "", "pub-1", "", failing, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := GateOrGrantAllowsEmail(c.minRole, c.server, c.email, users, grants, c.levels); got != c.want {
+				t.Fatalf("got %t, want %t", got, c.want)
+			}
+		})
+	}
+
+	t.Run("FilterServersByGate applies the row", func(t *testing.T) {
+		servers := []db.MCPServer{{ID: "pub-1"}, {ID: "gated-1", MinRole: auth.RoleAdmin}, {ID: "gated-9", MinRole: auth.RoleAdmin}}
+		got := FilterServersByGate(servers, "ro@hellopro.fr", users, nil, levels)
+		if len(got) != 2 || got[0].ID != "pub-1" || got[1].ID != "gated-1" {
+			t.Fatalf("ro: got %v, want [pub-1 gated-1]", got)
+		}
+		got = FilterServersByGate(servers, "admin@hellopro.fr", users, nil, levels)
+		if len(got) != 1 || got[0].ID != "gated-9" {
+			t.Fatalf("admin: got %v, want [gated-9]", got)
+		}
+	})
+
+	t.Run("runtime: deny row hides and refuses a public server", func(t *testing.T) {
+		sg := newGateTestGateway(users)
+		sg.SetAccessLevels(levels)
+		ctx := context.WithValue(context.Background(), scopetoken.EndUserEmailContextKey, "admin@hellopro.fr")
+		for _, n := range toolNames(t, sg.handleToolsList(ctx, &mcp.Request{ID: json.RawMessage(`1`)})) {
+			if n == "pub_tool" || n == "gated_tool" {
+				t.Fatalf("denied admin sees %s", n)
+			}
+		}
+		resp := sg.handleToolsCall(ctx, &mcp.Request{ID: json.RawMessage(`1`), Params: json.RawMessage(`{"name":"pub_tool","arguments":{}}`)})
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, "is not allowed") {
+			t.Fatalf("tools/call on a denied server not refused: %+v", resp.Error)
+		}
+	})
+
+	t.Run("runtime: self row opens a server below min_role", func(t *testing.T) {
+		sg := newGateTestGateway(users)
+		sg.SetAccessLevels(levels)
+		ctx := context.WithValue(context.Background(), scopetoken.EndUserEmailContextKey, "ro@hellopro.fr")
+		names := toolNames(t, sg.handleToolsList(ctx, &mcp.Request{ID: json.RawMessage(`1`)}))
+		if !strings.Contains(strings.Join(names, ","), "gated_tool") {
+			t.Fatalf("self row holder does not see gated_tool in %v", names)
+		}
+		resp := sg.handleToolsCall(ctx, &mcp.Request{ID: json.RawMessage(`1`), Params: json.RawMessage(`{"name":"gated_tool","arguments":{}}`)})
+		if resp.Error != nil && strings.Contains(resp.Error.Message, "is not allowed") {
+			t.Fatalf("self row holder refused by the gate: %q", resp.Error.Message)
+		}
+	})
 }

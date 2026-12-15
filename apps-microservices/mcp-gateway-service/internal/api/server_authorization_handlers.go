@@ -56,6 +56,21 @@ func (h *Handler) handleCreateServerAuthorization(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "server_id and email are required"})
 		return
 	}
+	// A grant with no level row resolves to Leexi level "all": no self-grant.
+	// Same checks and order as the level PUT handler (target, caller, own).
+	if !isPrintableASCII(req.Email) {
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: errNonASCIIEmail})
+		return
+	}
+	caller := auth.UserEmailFromContext(r.Context())
+	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
+		return
+	}
+	if strings.EqualFold(req.Email, caller) {
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: "you cannot grant yourself access"})
+		return
+	}
 
 	// Validate the server exists so the admin can't create dangling grants.
 	if _, err := h.repo.GetByID(req.ServerID); err != nil {
@@ -66,7 +81,7 @@ func (h *Handler) handleCreateServerAuthorization(w http.ResponseWriter, r *http
 	row := &db.ServerAuthorization{
 		ServerID:  req.ServerID,
 		Email:     req.Email,
-		CreatedBy: auth.UserEmailFromContext(r.Context()),
+		CreatedBy: caller,
 	}
 	if err := h.serverAuthRepo.Create(row); err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "create failed: " + err.Error()})
@@ -91,6 +106,10 @@ func (h *Handler) handleDeleteServerAuthorization(w http.ResponseWriter, r *http
 	parts := strings.SplitN(rest, "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "expected /server-authorizations/{server_id}/{email}"})
+		return
+	}
+	if caller := auth.UserEmailFromContext(r.Context()); caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
 		return
 	}
 	if err := h.serverAuthRepo.Delete(parts[0], parts[1]); err != nil {

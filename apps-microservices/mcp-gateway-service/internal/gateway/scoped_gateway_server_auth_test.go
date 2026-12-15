@@ -56,8 +56,10 @@ func TestRequestHeadersFor_ServerAuthBypassesLeexiInjection(t *testing.T) {
 	}
 }
 
-// 2. No grant + admin-configured filter present → existing inject runs.
-func TestRequestHeadersFor_NoGrantUsesExistingInjection(t *testing.T) {
+// 2. No grant, email present, no Leexi admin client → level deny: the token
+// filter is not read on the email path (spec F2 4.2), so the deny sentinel is
+// sent instead of the admin-configured list.
+func TestRequestHeadersFor_NoGrantNoLeexiMatchDenies(t *testing.T) {
 	sg := &ScopedGateway{
 		serverAuth: &fakeServerAuth{}, // empty grants
 	}
@@ -72,11 +74,10 @@ func TestRequestHeadersFor_NoGrantUsesExistingInjection(t *testing.T) {
 		AllowedUserUUIDs: []string{"u-bob"},
 	})
 
-	// Without a Leexi admin client, tryAutoSelf returns ("", false) → falls
-	// through to admin config. Filter resolves to u-bob (admin's list).
+	// Without a Leexi admin client there is no Leexi match → level deny.
 	headers := sg.requestHeadersFor(ctx, backend)
-	if got := headers[LeexiAllowedParticipantsHeader]; got != "u-bob" {
-		t.Fatalf("expected u-bob, got %q", got)
+	if got := headers[LeexiAllowedParticipantsHeader]; got != "00000000-0000-0000-0000-000000000000" {
+		t.Fatalf("expected deny-sentinel, got %q", got)
 	}
 }
 

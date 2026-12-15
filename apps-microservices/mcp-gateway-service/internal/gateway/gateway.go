@@ -47,6 +47,8 @@ type Gateway struct {
 	serverAuth    serverAuthorizer      // optional; nil disables Step-0 server-authorization bypass
 	zohoCatalog   ZohoUserCatalog       // optional; nil marks all Zoho backends unconfigured
 	neo4jAccess   *Neo4jAccess          // optional; nil disables the Neo4j template instance gate
+	accessLevels  AccessLevelLookup     // optional; nil = no server_access_levels row for anybody
+	userGroups    ProtectedGroupLookup  // optional; nil = no Leexi protected group
 }
 
 func New(name, version string, registry *Registry) *Gateway {
@@ -81,6 +83,18 @@ func (g *Gateway) SetGatewayUserFinder(f gatewayUserFinder) {
 // *repository.ServerAuthorizationRepo at boot.
 func (g *Gateway) SetServerAuthorizer(s serverAuthorizer) {
 	g.serverAuth = s
+}
+
+// SetAccessLevels registers the server_access_levels lookup copied into every
+// ScopedGateway (Leexi level header). Pass *repository.ServerAccessLevelRepo.
+func (g *Gateway) SetAccessLevels(l AccessLevelLookup) {
+	g.accessLevels = l
+}
+
+// SetUserGroups registers the protected-group lookup copied into every
+// ScopedGateway (Leexi protection headers). Pass *repository.UserGroupRepo.
+func (g *Gateway) SetUserGroups(l ProtectedGroupLookup) {
+	g.userGroups = l
 }
 
 // SetZohoUserCatalog wires the persisted per-viewer Zoho catalog source.
