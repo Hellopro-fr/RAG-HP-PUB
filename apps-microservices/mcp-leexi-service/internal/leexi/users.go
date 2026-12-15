@@ -161,24 +161,50 @@ func UsersInTeams(users []User, teamUUIDs []string) []string {
 	return out
 }
 
-// FetchAllUsers paginates through the Leexi /users endpoint until an empty
-// page is returned. Uses items=100 (API maximum) to minimise calls.
+// ponytail: 50 pages x 100 users; reaching it is an error, raise it if the workspace grows.
+const maxUserPages = 50
+
+// FetchAllUsers reads every page of the Leexi /users endpoint, with items=100
+// (API maximum). It never returns a partial list: a page without a "data" array,
+// an error status, or reaching maxUserPages is an error, because a missing user
+// (a protected Boss) would silently lose its protection.
+//
+// The end is the page count of Leexi's "pagination" block when it gives one, else
+// the first empty page. A short page is not the end. Ending with fewer users than
+// the block's "count" is an error too; more is not.
 func (c *Client) FetchAllUsers(ctx context.Context) ([]User, error) {
 	const pageSize = 100
 	var all []User
-	for page := 1; ; page++ {
+	count := 0
+	for page := 1; page <= maxUserPages; page++ {
 		raw, err := c.ListUsers(ctx, page, pageSize)
 		if err != nil {
 			return nil, err
+		}
+		var body struct {
+			Data       []json.RawMessage `json:"data"`
+			Pagination struct {
+				Count int `json:"count"`
+				Pages int `json:"pages"`
+			} `json:"pagination"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil || body.Data == nil {
+			return nil, fmt.Errorf("users page %d: no list of users in \"data\"", page)
 		}
 		batch, err := DecodeUsers(raw)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, batch...)
-		if len(batch) < pageSize {
-			break
+		if body.Pagination.Count > 0 {
+			count = body.Pagination.Count
+		}
+		if len(batch) == 0 || (body.Pagination.Pages > 0 && page >= body.Pagination.Pages) {
+			if len(all) < count {
+				return nil, fmt.Errorf("users: read %d of the %d that Leexi counts, refusing a partial list", len(all), count)
+			}
+			return all, nil
 		}
 	}
-	return all, nil
+	return nil, fmt.Errorf("users: still more pages after %d, refusing a partial list", maxUserPages)
 }
