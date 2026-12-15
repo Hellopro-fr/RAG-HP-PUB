@@ -175,6 +175,7 @@ func CombinedMiddleware(
 					if cc.ZohoFilterMode == "creator" {
 						cc.ZohoCreatorEmail = client.CreatedBy
 					}
+					cc.CreatedBy = client.CreatedBy
 
 					if len(client.BDDTables) > 0 {
 						cc.BDDAllowedTableIDs = make([]string, 0, len(client.BDDTables))
@@ -216,6 +217,9 @@ func CombinedMiddleware(
 					if cc.InjectInstructionsIntoTools {
 						ctx = context.WithValue(ctx, scopetoken.InjectInstructionsIntoToolsContextKey, true)
 					}
+				}
+				if cc.CreatedBy != "" {
+					ctx = context.WithValue(ctx, scopetoken.CreatorEmailContextKey, cc.CreatedBy)
 				}
 				if cc.LeexiFilterMode != "" && cc.LeexiFilterMode != "none" {
 					ctx = context.WithValue(ctx, scopetoken.LeexiFilterContextKey, &scopetoken.LeexiFilterContext{

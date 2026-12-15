@@ -56,6 +56,9 @@ type CachedToken struct {
 	ZohoFilterMode    string   // "none" | "users" | "creator"
 	ZohoAllowedEmails []string // for mode "users"
 	ZohoCreatorEmail  string   // for mode "creator" — snapshot of CreatedBy at write time
+
+	// CreatedBy is the credential creator, set whatever the filter modes are.
+	CreatedBy string
 }
 
 // Cache provides an in-memory TTL cache for scope token lookups.
