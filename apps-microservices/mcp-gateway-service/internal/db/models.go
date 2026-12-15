@@ -667,6 +667,42 @@ type ServerAccessLevel struct {
 
 func (ServerAccessLevel) TableName() string { return "server_access_levels" }
 
+// UserGroup is a global named set of user emails (F3). Members is filled by
+// the repository on List/Create/Rename; it is not a column.
+type UserGroup struct {
+	ID        string    `gorm:"type:char(36);primaryKey" json:"id"`
+	Name      string    `gorm:"type:varchar(100);not null;uniqueIndex" json:"name"`
+	CreatedBy string    `gorm:"type:varchar(255);not null;default:''" json:"created_by"`
+	CreatedAt time.Time `gorm:"type:datetime(3);autoCreateTime" json:"created_at"`
+	UpdatedAt time.Time `gorm:"type:datetime(3);autoUpdateTime" json:"updated_at"`
+	Members   []string  `gorm:"-" json:"members"`
+}
+
+func (UserGroup) TableName() string { return "user_groups" }
+
+// UserGroupMember is one lower-cased email in a group. Primary key is
+// (group_id, email).
+type UserGroupMember struct {
+	GroupID   string    `gorm:"type:char(36);primaryKey" json:"group_id"`
+	Email     string    `gorm:"type:varchar(255);primaryKey" json:"email"`
+	CreatedBy string    `gorm:"type:varchar(255);not null;default:''" json:"created_by"`
+	CreatedAt time.Time `gorm:"type:datetime(3);autoCreateTime" json:"created_at"`
+}
+
+func (UserGroupMember) TableName() string { return "user_group_members" }
+
+// ServerProtectedGroup names the group whose members are hidden from other
+// users on a server. One row per server.
+type ServerProtectedGroup struct {
+	ServerID  string    `gorm:"type:char(36);primaryKey" json:"server_id"`
+	GroupID   string    `gorm:"type:char(36);not null" json:"group_id"`
+	CreatedBy string    `gorm:"type:varchar(255);not null;default:''" json:"created_by"`
+	CreatedAt time.Time `gorm:"type:datetime(3);autoCreateTime" json:"created_at"`
+	UpdatedAt time.Time `gorm:"type:datetime(3);autoUpdateTime" json:"updated_at"`
+}
+
+func (ServerProtectedGroup) TableName() string { return "server_protected_groups" }
+
 // ValidAccessLevel reports whether level is one of the four known levels.
 func ValidAccessLevel(level string) bool {
 	switch level {
