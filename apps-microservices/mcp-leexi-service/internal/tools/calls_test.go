@@ -2,10 +2,11 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/hellopro/mcp-leexi/internal/mcp"
 	"github.com/hellopro/mcp-leexi/internal/transport"
 )
 
@@ -80,116 +81,139 @@ func TestEffectiveParticipantUUIDs_DenyAll(t *testing.T) {
 
 // ── checkCallParticipantAllowed ──────────────────────────────────────────────
 
-func callWithSpeakers(uuids ...string) map[string]json.RawMessage {
-	type speaker struct {
-		UUID string `json:"uuid"`
-	}
-	speakers := make([]speaker, len(uuids))
-	for i, u := range uuids {
-		speakers[i] = speaker{UUID: u}
-	}
-	raw, _ := json.Marshal(speakers)
-	return map[string]json.RawMessage{"speakers": raw}
-}
-
-func callWithOwnerUUID(uuid string) map[string]json.RawMessage {
-	raw, _ := json.Marshal(uuid)
-	return map[string]json.RawMessage{"owner_uuid": raw}
-}
+// F2 allows a call when an allowed user uuid is its owner or in
+// participating_users (docCall's shape). speakers[].uuid is not a user id.
 
 func TestCheckCallParticipantAllowed_Unrestricted(t *testing.T) {
-	call := callWithSpeakers("uuid-x")
-	if err := checkCallParticipantAllowed(context.Background(), call); err != nil {
+	if err := checkCallParticipantAllowed(context.Background(), parse(docCall("c", other, other))); err != nil {
 		t.Errorf("unrestricted should allow: %v", err)
-	}
-}
-
-func TestCheckCallParticipantAllowed_SpeakersMatch(t *testing.T) {
-	ctx := scopedCtx("uuid-a", "uuid-b")
-	call := callWithSpeakers("uuid-x", "uuid-b")
-	if err := checkCallParticipantAllowed(ctx, call); err != nil {
-		t.Errorf("expected allowed (intersect on uuid-b): %v", err)
-	}
-}
-
-func TestCheckCallParticipantAllowed_SpeakersNoMatch(t *testing.T) {
-	ctx := scopedCtx("uuid-a", "uuid-b")
-	call := callWithSpeakers("uuid-x", "uuid-y")
-	if err := checkCallParticipantAllowed(ctx, call); err == nil {
-		t.Error("expected denial when no speaker is in scope")
-	}
-}
-
-func TestCheckCallParticipantAllowed_OwnerFallback(t *testing.T) {
-	ctx := scopedCtx("uuid-a")
-	call := callWithOwnerUUID("uuid-a")
-	if err := checkCallParticipantAllowed(ctx, call); err != nil {
-		t.Errorf("expected allowed via owner_uuid: %v", err)
-	}
-}
-
-func TestCheckCallParticipantAllowed_OwnerDenied(t *testing.T) {
-	ctx := scopedCtx("uuid-a")
-	call := callWithOwnerUUID("uuid-z")
-	if err := checkCallParticipantAllowed(ctx, call); err == nil {
-		t.Error("expected denial when owner not in scope")
-	}
-}
-
-func TestCheckCallParticipantAllowed_UnknownParticipants(t *testing.T) {
-	// No speakers, no owner → fail closed under scope.
-	ctx := scopedCtx("uuid-a")
-	call := map[string]json.RawMessage{}
-	if err := checkCallParticipantAllowed(ctx, call); err == nil {
-		t.Error("expected denial when participants cannot be determined")
 	}
 }
 
 func TestCheckCallParticipantAllowed_DenyAll(t *testing.T) {
 	ctx := transport.WithAllowedParticipantsForTest(context.Background(), nil, true)
-	call := callWithSpeakers("uuid-anything")
-	if err := checkCallParticipantAllowed(ctx, call); err == nil {
+	if err := checkCallParticipantAllowed(ctx, parse(docCall("c", me, me))); err == nil {
 		t.Error("expected deny-all error")
 	}
 }
 
-// ── extractors ───────────────────────────────────────────────────────────────
-
-func TestExtractSpeakerUUIDs(t *testing.T) {
-	call := callWithSpeakers("uuid-a", "uuid-b")
-	got := extractSpeakerUUIDs(call)
-	if !reflect.DeepEqual(got, []string{"uuid-a", "uuid-b"}) {
-		t.Errorf("got %v", got)
-	}
-
-	// Empty / null speakers array.
-	call = map[string]json.RawMessage{"speakers": json.RawMessage(`null`)}
-	if got := extractSpeakerUUIDs(call); got != nil {
-		t.Errorf("null speakers should yield nil, got %v", got)
+func TestCheckCallParticipantAllowed_Allowed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		allowed []string
+		call    string
+	}{
+		"participant":              {[]string{me}, docCall("c", other, other, me)},
+		"one of several allowed":   {[]string{boss, me}, docCall("c", other, other, me)},
+		"owner":                    {[]string{other}, docCall("c", other, me)},
+		"owner only":               {[]string{me}, docCall("c", me)},
+		"owner, no participants":   {[]string{me}, with(docCall("c", me), "participating_users", "")},
+		"owner, bad participants":  {[]string{me}, with(docCall("c", me), "participating_users", `{"uuid":"x"}`)},
+		"upper case allowed":       {[]string{strings.ToUpper(me)}, docCall("c", other, me)},
+		"upper case in the call":   {[]string{me}, docCall("c", other, strings.ToUpper(me))},
+		"participant, owner gone":  {[]string{me}, with(docCall("c", other, me), "owner", "")},
+		"participant, owner null":  {[]string{me}, with(docCall("c", other, me), "owner", `null`)},
+		"unreadable entries first": {[]string{me}, with(docCall("c", other), "participating_users", `[null,{"email":"x"},"y",{"uuid":"`+me+`"}]`)},
+	} {
+		if err := checkCallParticipantAllowed(scopedCtx(tc.allowed...), parse(tc.call)); err != nil {
+			t.Errorf("%s: want allowed, got %v", name, err)
+		}
 	}
 }
 
-func TestExtractOwnerUUID(t *testing.T) {
-	call := callWithOwnerUUID("uuid-a")
-	if got := extractOwnerUUID(call); got != "uuid-a" {
-		t.Errorf("got %q", got)
+func TestCheckCallParticipantAllowed_Refused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		allowed []string
+		call    string
+	}{
+		"not a participant":       {[]string{boss}, docCall("c", other, other, me)},
+		"speaker uuid is no id":   {[]string{"speaker-0"}, docCall("c", other, me)},
+		"external speaker uuid":   {[]string{"speaker-external"}, docCall("c", other, me)},
+		"email is no id":          {[]string{email(me)}, docCall("c", other, me)},
+		"top-level owner_uuid":    {[]string{me}, `{"owner_uuid":"` + me + `"}`},
+		"no participants":         {[]string{me}, `{}`},
+		"nothing readable":        {[]string{me}, `{"owner":null,"participating_users":null}`},
+		"unreadable do not help":  {[]string{boss}, with(docCall("c", other), "participating_users", `[null,{"uuid":"`+other+`"}]`)},
+		"empty allowed id":        {[]string{""}, `{"owner":{"email":"x"},"participating_users":[{"uuid":"","email":"y"}]}`},
+		"empty ids on both sides": {[]string{"", me}, `{"owner":{},"participating_users":[{"uuid":""}]}`},
+	} {
+		if err := checkCallParticipantAllowed(scopedCtx(tc.allowed...), parse(tc.call)); err == nil {
+			t.Errorf("%s: want refused", name)
+		}
 	}
+}
 
-	// Nested {"owner": {"uuid": "..."}}.
-	call = map[string]json.RawMessage{"owner": json.RawMessage(`{"uuid":"uuid-b"}`)}
-	if got := extractOwnerUUID(call); got != "uuid-b" {
-		t.Errorf("nested owner: got %q", got)
+func TestCheckCallParticipantAllowed_RefusalNamesNoUUID(t *testing.T) {
+	err := checkCallParticipantAllowed(scopedCtx(boss), parse(docCall("c", other, me)))
+	if err == nil {
+		t.Fatal("want refused")
 	}
-
-	// Nested {"user": {"uuid": "..."}}.
-	call = map[string]json.RawMessage{"user": json.RawMessage(`{"uuid":"uuid-c"}`)}
-	if got := extractOwnerUUID(call); got != "uuid-c" {
-		t.Errorf("nested user: got %q", got)
+	for _, id := range []string{boss, other, me} {
+		if strings.Contains(err.Error(), id) {
+			t.Errorf("the refusal must name no uuid: %q", err)
+		}
 	}
+}
 
-	// Absent → empty.
-	call = map[string]json.RawMessage{}
-	if got := extractOwnerUUID(call); got != "" {
-		t.Errorf("absent owner: got %q", got)
+// ── get_call_transcript / get_call_summary: bodies that are not a call ────────
+
+// A body that is not a JSON object cannot show who is part of the call, so a
+// restricted token or the deny-all sentinel must refuse it. Without any
+// restriction the raw body is returned as before.
+func TestGetCall_ParticipantScopeOnBodiesThatAreNotACall(t *testing.T) {
+	bodies := map[string]string{
+		"array":            `[` + docCall("c", me, me) + `]`,
+		"string":           `"oops"`,
+		"not json":         `oops`,
+		"data is a string": `{"data":"oops"}`,
+		"data is an array": `{"data":[` + docCall("c", me, me) + `]}`,
+		"data is null":     `{"data":null}`,
+	}
+	f := &fakeLeexi{calls: map[string]string{}}
+	for name, body := range bodies {
+		f.calls[name] = body
+	}
+	clients := f.clients(t)
+	deny := transport.WithAllowedParticipantsForTest(context.Background(), nil, true)
+	for tool, handle := range map[string]func(context.Context, *Clients, map[string]any) (*mcp.CallToolResult, error){
+		"transcript": handleGetCallTranscript,
+		"summary":    handleGetCallSummary,
+	} {
+		for name, body := range bodies {
+			args := map[string]any{"call_uuid": name}
+			for ctxName, ctx := range map[string]context.Context{"restricted": scopedCtx(me), "deny-all": deny} {
+				res, err := handle(ctx, clients, args)
+				if err != nil || !res.IsError {
+					t.Errorf("%s/%s/%s: want refused, got %+v, %v", tool, name, ctxName, res, err)
+				}
+			}
+			// "data" shapes that still parse as an object are not raw bodies: only the refusal is asserted for them.
+			if strings.HasPrefix(name, "data") {
+				continue
+			}
+			res, err := handle(context.Background(), clients, args)
+			if err != nil || res.IsError || res.Content[0].Text != body {
+				t.Errorf("%s/%s/unrestricted: want the raw body, got %+v, %v", tool, name, res, err)
+			}
+		}
+	}
+}
+
+// The restricted token is checked against the call inside {"data": ...}.
+func TestGetCall_ParticipantAllowedOnTheWrappedCall(t *testing.T) {
+	f := &fakeLeexi{calls: map[string]string{
+		"mine":   `{"data":` + docCall("mine", other, me) + `}`,
+		"theirs": `{"data":` + docCall("theirs", other, other) + `}`,
+	}}
+	clients := f.clients(t)
+	for tool, handle := range map[string]func(context.Context, *Clients, map[string]any) (*mcp.CallToolResult, error){
+		"transcript": handleGetCallTranscript,
+		"summary":    handleGetCallSummary,
+	} {
+		for uuid, wantRefused := range map[string]bool{"mine": false, "theirs": true} {
+			res, err := handle(scopedCtx(me), clients, map[string]any{"call_uuid": uuid})
+			if err != nil || res.IsError != wantRefused {
+				t.Errorf("%s/%s: refused = %v, want %v (%+v, %v)", tool, uuid, err == nil && res.IsError, wantRefused, res, err)
+			}
+		}
 	}
 }

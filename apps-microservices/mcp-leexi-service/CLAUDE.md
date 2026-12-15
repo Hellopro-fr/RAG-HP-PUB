@@ -71,9 +71,13 @@ When present:
 - `search_calls` force-injects the allowed list as `participating_user_uuid[]`
   query params, or rejects the call if the user-supplied
   `participating_user_uuid` is not in the set.
-- `get_call_transcript` and `get_call_summary` verify that at least one allowed
-  UUID appears in the call's `speakers[].uuid` (falling back to `owner_uuid`),
-  and refuse with an MCP error if no match is found.
+- `get_call_transcript` and `get_call_summary` allow the call when at least one
+  allowed UUID is a person who is part of it, with the same "part of a call" as the
+  protected group below: its `owner` or an entry of `participating_users`
+  (`speakers[].uuid` is not a user id). This is an allow rule: one match is enough,
+  even when other entries cannot be read. An empty UUID never matches; UUIDs are
+  compared case-insensitively. No match, or nobody readable, is refused with an MCP
+  error that names no UUID.
 
 Absent header = unrestricted (preserves behaviour for direct, non-gateway
 callers). A header parsed to zero valid UUIDs is treated as "deny-all", not
@@ -115,7 +119,19 @@ more than one requester means no requester.
     reached, or that page failed. A failure of the first page is an error.
   - `page` is clamped to at least 1 and `items` to 1-100.
   - A list item without readable participants or without speakers costs one extra
-    `GET /calls/{uuid}`; it is dropped when that fails.
+    `GET /calls/{uuid}`; it is dropped when that fails. No fetch is made when the
+    item's full list of people already holds a protected user and not the requester:
+    it is dropped.
+
+## Workspace user list
+
+`/admin/users` and `/admin/teams` read all of Leexi's `GET /users` (`FetchAllUsers`,
+100 per page) and never return a partial list, because a missing user would lose its
+protection. The end is `pagination.pages` when the response has it (the docs list
+`page`, `items`, `count` and `pages` without describing them), else the first empty
+page. It is an error when the list ends with fewer users than `pagination.count` (more
+is fine; an absent or zero count skips the check), when a page has no `data` array, on
+an error status, or after 50 pages without an end.
 
 ## Environment Variables
 

@@ -320,7 +320,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 7
 
 ### TODO 8 — mcp-leexi-service: F2 participant check and complete user list
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet high, 1 fix round)
 Depends on: TODO 6 (its participants helper)
 Can run in parallel with: TODO 5, TODO 7
 Difficulty: D2 — access control, small change
@@ -334,7 +334,8 @@ Scope: in — those two functions and their tests / out — the gateway, the F3 
 Where: `apps-microservices/mcp-leexi-service/internal/tools/calls.go`, the file that holds `FetchAllUsers`, their tests, `CLAUDE.md` of the service.
 Contract:
 - `checkCallParticipantAllowed`: allowed when at least one allowed UUID is the owner or in `participating_users`; otherwise refused. No participant can be read → refused. The refusal text names no UUID.
-- `FetchAllUsers`: a response without a `data` array → error. Read pages until an empty page, not until a short page. Keep a page ceiling; reaching it → error.
+- `FetchAllUsers`: a response without a `data` array → error. Read pages until `pagination.pages` when Leexi gives it, else until an empty page; never stop on a short page. Ending with fewer users than `pagination.count` → error. Keep a page ceiling; reaching it → error.
+- Added after review: a transcript or summary body that is not a JSON object also goes through the F2 check; a search item whose own complete people list names a protected user and not the requester is dropped without a fetch.
 Approach: reuse the helper of TODO 6. Delete `extractSpeakerUUIDs` if nothing uses it any more.
 Config / env: none.
 

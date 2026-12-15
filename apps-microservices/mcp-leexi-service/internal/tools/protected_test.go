@@ -417,6 +417,28 @@ func TestSearchProtected_FetchesCallWhenItemNamesNoPeople(t *testing.T) {
 	})
 }
 
+// An item whose people are all readable and include a protected user, but not
+// the requester, is dropped without fetching the full call.
+func TestSearchProtected_DropsItemWithProtectedPersonWithoutFetching(t *testing.T) {
+	items := []string{
+		with(hidden("boss-owns"), "speakers", ""),
+		with(docCall("boss-listed", other, other, boss), "speakers", `[]`),
+		with(docCall("boss-and-me", boss, boss, me), "speakers", ""),                            // I am part of it: fetch
+		with(docCall("partial", boss, boss), "participating_users", `[{"uuid":"`+boss+`"},{}]`), // list incomplete: fetch
+		with(docCall("no-owner", other, boss), "owner", ""),                                     // owner unreadable: fetch
+	}
+	f := &fakeLeexi{
+		pages: map[int]string{1: listPage(items...)},
+		calls: map[string]string{
+			"boss-and-me": docCall("boss-and-me", boss, boss, me),
+			"partial":     docCall("partial", boss, boss, me),
+			"no-owner":    docCall("no-owner", me, boss),
+		},
+	}
+	assertEqual(t, "calls", search(t, f, 1, 10).uuids, []string{"boss-and-me", "partial", "no-owner"})
+	assertEqual(t, "requests", f.hits, []string{"/calls?items=10&page=1", "/calls/boss-and-me", "/calls/partial", "/calls/no-owner"})
+}
+
 // Each refused or visible call gives the same answer as a list item and as the
 // full call fetched for a bare list item.
 func TestSearchProtected_SameRuleForItemAndFullCall(t *testing.T) {

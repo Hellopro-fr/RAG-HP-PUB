@@ -62,10 +62,11 @@ func isParticipantAllowed(ctx context.Context, uuid string) bool {
 	return false
 }
 
-// checkCallParticipantAllowed verifies that at least one of the allowed
-// participant UUIDs appears in the call's participants/speakers list. Falls
-// back to checking owner_uuid when participant data is unavailable.
-// Denies access when the gateway declared a restricted scope and no match is found.
+// checkCallParticipantAllowed refuses a call unless one of the allowed user
+// uuids is a person who is part of it: its owner or in participating_users (the
+// same "part of a call" as checkCallProtected). It is an allow rule, so unreadable
+// entries never refuse a call that another entry allows. Nobody readable means
+// refused. The refusal names no uuid.
 func checkCallParticipantAllowed(ctx context.Context, call map[string]json.RawMessage) error {
 	allowed, restricted := transport.AllowedParticipantsFromContext(ctx)
 	if !restricted {
@@ -74,33 +75,11 @@ func checkCallParticipantAllowed(ctx context.Context, call map[string]json.RawMe
 	if len(allowed) == 0 {
 		return fmt.Errorf("access denied: token scope grants access to no Leexi participants")
 	}
-
-	allowedSet := make(map[string]struct{}, len(allowed))
-	for _, a := range allowed {
-		allowedSet[a] = struct{}{}
+	people, _ := callParticipants(call)
+	if slices.ContainsFunc(allowed, func(uuid string) bool { return isPartOf(people, uuid) }) {
+		return nil
 	}
-
-	// Try speakers[].uuid first (most reliable participant data).
-	if uuids := extractSpeakerUUIDs(call); len(uuids) > 0 {
-		for _, u := range uuids {
-			if _, ok := allowedSet[u]; ok {
-				return nil
-			}
-		}
-		return fmt.Errorf("none of the call participants are permitted by the current token scope")
-	}
-
-	// Fallback: check owner_uuid (the owner is always a participant).
-	ownerUUID := extractOwnerUUID(call)
-	if ownerUUID != "" {
-		if _, ok := allowedSet[ownerUUID]; ok {
-			return nil
-		}
-		return fmt.Errorf("call participant/owner %q is not permitted by the current token scope", ownerUUID)
-	}
-
-	// Neither speakers nor owner could be determined — fail closed.
-	return fmt.Errorf("call participants could not be determined; access denied by token scope")
+	return errors.New("none of the call participants are permitted by the current token scope")
 }
 
 var (
@@ -114,24 +93,34 @@ type participant struct {
 }
 
 // callParticipants returns the users who are part of a call: the owner first
-// (zero UUID when it cannot be read), then participating_users. ok is false, and
-// only the owner is returned, when participating_users cannot be read in full.
+// (zero UUID when it cannot be read), then every readable entry of
+// participating_users. ok is false when participating_users cannot be read in
+// full: people is then incomplete, so only an allow rule may use it.
 // speakers is not used: Leexi gives the same person another uuid there.
 func callParticipants(call map[string]json.RawMessage) (people []participant, ok bool) {
 	var owner participant
 	_ = json.Unmarshal(call["owner"], &owner)
 	people = []participant{owner}
 
-	var users []participant
-	if err := json.Unmarshal(call["participating_users"], &users); err != nil || users == nil {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(call["participating_users"], &entries); err != nil || entries == nil {
 		return people, false
 	}
-	for _, u := range users {
-		if u.UUID == "" {
-			return people, false
+	ok = true
+	for _, raw := range entries {
+		var u participant
+		if json.Unmarshal(raw, &u) != nil || u.UUID == "" {
+			ok = false
+			continue
 		}
+		people = append(people, u)
 	}
-	return append(people, users...), true
+	return people, ok
+}
+
+// isPartOf reports whether uuid is one of people. An empty uuid is nobody.
+func isPartOf(people []participant, uuid string) bool {
+	return slices.ContainsFunc(people, func(p participant) bool { return sameID(p.UUID, uuid) })
 }
 
 // sameID compares two UUIDs or two emails. An empty value matches nothing.
@@ -153,13 +142,10 @@ func checkCallProtected(ctx context.Context, call map[string]json.RawMessage) er
 	if !ok {
 		return errUnknownParticipants
 	}
-	isPartOfCall := func(uuid string) bool {
-		return slices.ContainsFunc(people, func(p participant) bool { return sameID(p.UUID, uuid) })
-	}
-	if isPartOfCall(requester) {
+	if isPartOf(people, requester) {
 		return nil
 	}
-	if slices.ContainsFunc(protected, isPartOfCall) {
+	if slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
 		return errors.New("call involves a protected participant")
 	}
 	if people[0].UUID == "" || hasUnknownStaffSpeaker(call, people) {
@@ -194,54 +180,6 @@ func hasUnknownStaffSpeaker(call map[string]json.RawMessage, people []participan
 		}
 	}
 	return false
-}
-
-// extractSpeakerUUIDs returns the UUIDs from the call's "speakers" array.
-// Tolerates both {uuid: "..."} objects and plain string entries.
-func extractSpeakerUUIDs(call map[string]json.RawMessage) []string {
-	raw, ok := call["speakers"]
-	if !ok || len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-	// Try array of objects with uuid field.
-	var speakers []struct {
-		UUID string `json:"uuid"`
-	}
-	if json.Unmarshal(raw, &speakers) == nil {
-		uuids := make([]string, 0, len(speakers))
-		for _, s := range speakers {
-			if s.UUID != "" {
-				uuids = append(uuids, s.UUID)
-			}
-		}
-		if len(uuids) > 0 {
-			return uuids
-		}
-	}
-	return nil
-}
-
-// extractOwnerUUID tolerates the common shapes Leexi uses to expose the
-// owning user on a call payload: top-level "owner_uuid", nested
-// {"owner":{"uuid":…}}, or nested {"user":{"uuid":…}}.
-func extractOwnerUUID(call map[string]json.RawMessage) string {
-	if raw, ok := call["owner_uuid"]; ok {
-		var s string
-		if json.Unmarshal(raw, &s) == nil && s != "" {
-			return s
-		}
-	}
-	for _, key := range []string{"owner", "user"} {
-		if raw, ok := call[key]; ok && len(raw) > 0 && string(raw) != "null" {
-			var nested struct {
-				UUID string `json:"uuid"`
-			}
-			if json.Unmarshal(raw, &nested) == nil && nested.UUID != "" {
-				return nested.UUID
-			}
-		}
-	}
-	return ""
 }
 
 // ── search_calls ─────────────────────────────────────────────────────────────
@@ -388,12 +326,18 @@ func decodeCallList(raw json.RawMessage, err error) ([]map[string]json.RawMessag
 }
 
 // isCallVisible applies checkCallProtected to a list item, or to the full call
-// when the item does not name its participants or its speakers.
+// when the item does not name its participants or its speakers. An item that
+// already names a protected person and not the requester is dropped unfetched.
 func isCallVisible(ctx context.Context, clients *Clients, call map[string]json.RawMessage) bool {
 	people, ok := callParticipants(call)
 	var speakers []json.RawMessage
 	_ = json.Unmarshal(call["speakers"], &speakers)
 	if !ok || people[0].UUID == "" || len(speakers) == 0 {
+		// A complete list of people (owner readable too) that already settles it (§3 steps 2-3) needs no fetch.
+		if protected, requester, _ := transport.ProtectionFromContext(ctx); ok && people[0].UUID != "" && !isPartOf(people, requester) &&
+			slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
+			return false
+		}
 		var uuid string
 		if err := json.Unmarshal(call["uuid"], &uuid); err != nil || uuid == "" {
 			return false
@@ -444,7 +388,8 @@ func handleGetCallTranscript(ctx context.Context, clients *Clients, args map[str
 	// Extract transcript-related fields from the full call response.
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(data, &full); err != nil {
-		if err := checkCallProtected(ctx, nil); err != nil {
+		// Not a call object: nobody can be identified, so both checks refuse it when active.
+		if err := errors.Join(checkCallParticipantAllowed(ctx, nil), checkCallProtected(ctx, nil)); err != nil {
 			return errorResult(err.Error()), nil
 		}
 		return rawJSONResult(data), nil
@@ -508,7 +453,8 @@ func handleGetCallSummary(ctx context.Context, clients *Clients, args map[string
 	// Extract summary-related fields from the full call response.
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(data, &full); err != nil {
-		if err := checkCallProtected(ctx, nil); err != nil {
+		// Not a call object: nobody can be identified, so both checks refuse it when active.
+		if err := errors.Join(checkCallParticipantAllowed(ctx, nil), checkCallProtected(ctx, nil)); err != nil {
 			return errorResult(err.Error()), nil
 		}
 		return rawJSONResult(data), nil
