@@ -246,6 +246,27 @@ func TestServerAccessLevelHandlers(t *testing.T) {
 		}
 	})
 
+	// MySQL folds "ädmin" onto "admin", so a caller email that cannot be
+	// compared safely may be the target row's own user.
+	for name, caller := range map[string]string{"accented": "ädmin@example.com", "empty": ""} {
+		t.Run(name+" caller is 403", func(t *testing.T) {
+			h, levels := newAccessLevelTestHandler(t)
+			seedCallerLevel(t, levels, db.AccessLevelSelf)
+			for _, req := range []*http.Request{
+				adminRequest(http.MethodPut, "/api/v1/server-access-levels", `{"server_id":"srv-leexi","email":"admin@example.com","level":"all"}`),
+				adminRequest(http.MethodDelete, "/api/v1/server-access-levels/srv-leexi/admin@example.com", ""),
+			} {
+				req = req.WithContext(context.WithValue(req.Context(), auth.ContextKeyUserEmail, caller))
+				if rec := serveAPI(h, req); rec.Code != http.StatusForbidden {
+					t.Errorf("%s status = %d, want 403 (body=%s)", req.Method, rec.Code, rec.Body.String())
+				}
+				if level, _, err := levels.Level(testLeexiServerID, testCallerEmail); err != nil || level != db.AccessLevelSelf {
+					t.Errorf("%s changed the row: level=%q err=%v", req.Method, level, err)
+				}
+			}
+		})
+	}
+
 	t.Run("non-admin is 403", func(t *testing.T) {
 		h, _ := newAccessLevelTestHandler(t)
 		req := adminRequest(http.MethodGet, "/api/v1/server-access-levels?server_id=srv-leexi", "")

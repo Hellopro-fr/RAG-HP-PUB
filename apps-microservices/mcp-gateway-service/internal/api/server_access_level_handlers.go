@@ -89,6 +89,10 @@ func (h *Handler) handleSetServerAccessLevel(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	caller := auth.UserEmailFromContext(r.Context())
+	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
+		return
+	}
 	if strings.EqualFold(req.Email, caller) {
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errOwnAccessLevel})
 		return
@@ -135,7 +139,12 @@ func (h *Handler) handleDeleteServerAccessLevel(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: errNonASCIIEmail})
 		return
 	}
-	if strings.EqualFold(email, auth.UserEmailFromContext(r.Context())) {
+	caller := auth.UserEmailFromContext(r.Context())
+	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
+		return
+	}
+	if strings.EqualFold(email, caller) {
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errOwnAccessLevel})
 		return
 	}
