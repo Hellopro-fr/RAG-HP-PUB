@@ -239,7 +239,9 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
   before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
   rewrote, as after a stash resume. Uncertain case (`missing` with `run_archive_pending`, or `dead_letter`) ⇒ new run +
-  WARN `PREVIOUS_RUN_ARCHIVE_UNCERTAIN`; the old tar is never republished under the old run.
+  WARN `PREVIOUS_RUN_ARCHIVE_UNCERTAIN`; in that uncertain case the old tar is not republished under the old run. The stash
+  copy of a `finished` run goes through the same marker (set, read back, then copied; the final `stashed_at` write keeps it).
+  Exception: a stash resume keeps its run by design (above), so its next archive may republish under it.
 - Host tools that LIST `crawls/` see run tars as extra ids `{crawl_id}__run__{run_id}`:
   `tools/verify_archives_in_gcs.sh` adds them to the allowlist (harmless: lookups are by crawl_id),
   `tools/gcs_archive_audit.py` inspects them too (both unchanged); `tools/build_update_mode_queue.py` skips any

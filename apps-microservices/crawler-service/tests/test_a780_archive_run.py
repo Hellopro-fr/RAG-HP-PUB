@@ -401,3 +401,101 @@ async def test_retrieve_run_archive_downloads_by_run_name(monkeypatch, tmp_path)
     path, downloaded = await m.retrieve_run_archive("900", RUN_ID)
     assert (path, downloaded) == ("/app/download_results/x.tar.gz", True)
     m._retrieve_from_gcs_daemon.assert_awaited_once_with(RUN_NAME)
+
+
+# I-1 (revue de vague) : la copie du tar par run au stash passe aussi par le marqueur,
+# et le set_json final du stash (qui pose stashed_at) ne l'efface pas.
+
+def _stash_manager(monkeypatch, tmp_path, job, swallow_final_set=False):
+    """stash_crawl sur un `finished` ; Redis simulé par _redis_store. swallow_final_set :
+    le set_json qui pose stashed_at est avalé (cache_service.set_json avale ses erreurs),
+    ceux du helper de marqueur persistent."""
+    import os
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    stash_dir = tmp_path / "stash"
+    stash_dir.mkdir()
+    monkeypatch.setattr(settings, "STASH_SHARED_PATH", str(stash_dir))
+    archives = _archives(monkeypatch, tmp_path)
+    monkeypatch.setattr(crawler_manager, "_LockHeartbeat", _NoHeartbeat)
+    store = _redis_store(job)
+    cache = crawler_manager.cache_service
+    real_set = cache.set_json.side_effect
+
+    async def _set(key, value, *args, **kwargs):
+        if swallow_final_set and "stashed_at" in value:
+            return
+        await real_set(key, value, *args, **kwargs)
+
+    cache.set_json = AsyncMock(side_effect=_set)
+    cache.redis_client = AsyncMock()
+    cache.redis_client.exists = AsyncMock(return_value=0)
+    cache.scan_keys_by_prefix = AsyncMock(return_value=[])
+    m = CrawlerManager()
+    m._acquire_ownership_lock = AsyncMock(return_value="replica")
+    m._release_ownership_lock = AsyncMock(return_value=True)
+    m._get_archives_disk_state = MagicMock(
+        return_value={"free_bytes": 10**12, "total_bytes": 10**12, "used_pct": 0.0,
+                      "file_count": 0, "oldest_file_age_seconds": None})
+    m._estimate_archive_required_bytes = MagicMock(return_value=0)
+    return m, store, archives
+
+
+@pytest.mark.asyncio
+async def test_stash_marker_is_recorded_before_the_run_tar_copy(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, store, archives = _stash_manager(monkeypatch, tmp_path, job)
+    seen = []
+    real_publish = m._publish_run_archive
+
+    def _spy(source, crawl_id, run_id):
+        seen.append(store.get("run_archive_pending"))
+        return real_publish(source, crawl_id, run_id)
+
+    m._publish_run_archive = _spy
+    await m.stash_crawl(dict(job))
+    assert seen == [RUN_NAME]
+    assert (archives / f"{RUN_NAME}.tar.gz").exists()
+
+
+@pytest.mark.asyncio
+async def test_stash_final_write_keeps_marker_and_records_run_archive(monkeypatch, tmp_path):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, store, archives = _stash_manager(monkeypatch, tmp_path, job)
+    await m.stash_crawl(dict(job))
+    assert store.get("stashed_at")
+    assert store.get("run_archive") == RUN_NAME
+    assert store.get("run_archive_pending") == RUN_NAME
+
+
+@pytest.mark.asyncio
+async def test_stash_copy_failure_keeps_marker_and_stashes_on(monkeypatch, tmp_path, caplog):
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, store, archives = _stash_manager(monkeypatch, tmp_path, job)
+    m._publish_run_archive = MagicMock(side_effect=OSError("disk full (test)"))
+    await m.stash_crawl(dict(job))
+    assert store.get("stashed_at")
+    assert store.get("run_archive_pending") == RUN_NAME
+    assert "run_archive" not in store
+    assert "RUN_ARCHIVE_STASH_COPY_FAILED" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stash_with_swallowed_final_write_does_not_republish_under_old_run(
+        monkeypatch, tmp_path, caplog):
+    """Scénario de la revue : le set_json final du stash est avalé ; le tar par run
+    est envoyé en GCS (disparu du dossier local) ; relance sans dropdata => run neuf."""
+    job = _finished_job(tmp_path, run_id=RUN_ID)
+    m, store, archives = _stash_manager(monkeypatch, tmp_path, job, swallow_final_set=True)
+    await m.stash_crawl(dict(job))
+    assert "stashed_at" not in store and store.get("status") == "finished"
+    assert store.get("run_archive_pending") == RUN_NAME
+    (archives / f"{RUN_NAME}.tar.gz").unlink()  # le démon l'a envoyé en GCS
+    assert m._previous_run_archive_state("900", dict(store)) == "missing"
+    prior = dict(store)
+    manager, cache_mocks, redis_mock, _ = _start_manager(monkeypatch, tmp_path, prior)
+    with pytest.raises(_Sentinel):
+        await _start(manager, dropdata=False)
+    written = [c.args[1].get("run_id") for c in cache_mocks["set_json"].await_args_list
+               if len(c.args) > 1]
+    assert written[0] != RUN_ID
+    assert f"PREVIOUS_RUN_ARCHIVE_UNCERTAIN crawl_id=900 run_id={RUN_ID}" in caplog.text

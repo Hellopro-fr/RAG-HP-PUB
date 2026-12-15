@@ -3789,13 +3789,22 @@ class CrawlerManager:
                 # run tar now from the stash tar, recorded with stashed_at below. A
                 # failed copy is logged; the stash goes on (data safe in the stash
                 # tar) and a later dropdata start is refused, visibly.
+                # I1: the copy goes through the marker (set then read back on a fresh
+                # blob). The helper writes that fresh blob, not fresh_job_info (read
+                # earlier): the marker is carried into fresh_job_info so the final
+                # set_json below does not erase it.
                 stash_run_id = fresh_job_info.get("run_id")
                 if stash_run_id and fresh_job_info.get("status") == "finished":
+                    stash_run_name = self.run_archive_name(crawl_id, stash_run_id)
                     try:
-                        await anyio.to_thread.run_sync(
-                            self._publish_run_archive, final_path, crawl_id, stash_run_id)
-                        fresh_job_info["run_archive"] = self.run_archive_name(crawl_id, stash_run_id)
+                        published = await self._publish_run_archive_with_marker(
+                            final_path, crawl_id, stash_run_id)
+                        if published:
+                            fresh_job_info["run_archive_pending"] = stash_run_name
+                            fresh_job_info["run_archive"] = stash_run_name
                     except Exception as e:
+                        # The marker is confirmed before the copy; a partial tar may exist.
+                        fresh_job_info["run_archive_pending"] = stash_run_name
                         logger.warning(
                             f"RUN_ARCHIVE_STASH_COPY_FAILED crawl_id={crawl_id} "
                             f"run_id={stash_run_id}: {e}"
