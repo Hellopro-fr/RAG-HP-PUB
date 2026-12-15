@@ -71,7 +71,9 @@ def test_resolve_stash_with_dropdata_creates_run():
 
 
 def test_resolve_plain_resume_creates_run():
-    """Same crawl_id relaunched on local data (no stash, no dropdata): new launch, new run."""
+    """Same crawl_id relaunched on local data (no stash, no dropdata), run-tar state unknown
+    (prior_run_archive_state=None): new launch, new run. At start_crawl level a `finished`
+    `missing` blob without marker keeps its run (I1, tests below)."""
     prior = {"status": "finished", "run_id": KNOWN_RUN}
     run_id = crawler_manager._resolve_run_id(NOW, False, None, prior, False)
     assert run_id != KNOWN_RUN and RUN_ID_RE.match(run_id)

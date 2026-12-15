@@ -231,10 +231,13 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `ARCHIVES_SHARED_PATH/dead_letter/` back into `ARCHIVES_SHARED_PATH` (host: `crawler_archives/`); the upload
   daemon rescans that dir each cycle with a fresh retry count, and the guard sees it pending. Then retry. Blobs without
   `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
-  `POST /archive/{crawl_id}` (409 already archived). Manual lever, no code override: `POST /start` WITHOUT `dropdata`
-  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y's run tar is published), then
-  `POST /start` with `dropdata` (Y is archived, the guard passes). Run X stays without a run tar: a pointer
-  `(crawl, X)` answers 502 (A780).
+  `POST /archive/{crawl_id}` (409 already archived). NO faithful lever exists. The nearest one (no code override) only
+  lifts the guard: `POST /start` WITHOUT `dropdata`
+  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y's run tar is published, but as a
+  copy of `crawls/{crawl_id}.tar.gz`, the tar of an earlier generation: pending-local and GCS-fallback routes, no
+  `gcs_tar_stale` without `dropdata`; Minor 9, deferred before P4), then
+  `POST /start` with `dropdata` (the guard passes; Y's dataset is lost with no faithful tar). Run X stays without a
+  run tar: a pointer `(crawl, X)` answers 502 (A780). Admissible only before P4, while no BO pointer exists.
 - `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
   `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
   before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
@@ -458,7 +461,8 @@ Every launch of a crawl carries a `run_id` = `YYYYMMDDTHHMMSSZ-<8 hex>` (UTC sta
 - Resume of a stashed crawl (prior blob has `stashed_at`, no `dropdata`; the same predicate
   as the resume-on-start unstash): the prior blob's `run_id` is kept.
 - Any other start, including a relaunch of the same `crawl_id` with `dropdata=false` on
-  local data: a new `run_id`. A run to keep that is missing (blob written before A780): a
+  local data: a new `run_id`, except I1: a relaunch without `dropdata` of a `finished` blob in state `missing`, with
+  neither `run_archive` nor `run_archive_pending`, keeps its run (see "Per-run tar and dropdata refusal"). A run to keep that is missing (blob written before A780): a
   new `run_id`.
 
 Where it is exposed:

@@ -534,7 +534,8 @@ class CrawlerManager:
         # on other replicas sees a fresh heartbeat — preventing the 60s blind
         # window between start_crawl and the first monitor-loop tick.
         now = datetime.utcnow()
-        # A780 (D3) : run_id du lancement — neuf, ou conservé (relance OOM, reprise de stash).
+        # A780 (D3) : run_id du lancement — neuf, ou conservé (relance OOM, reprise de stash, I1 :
+        # `finished` en état `missing` sans run_archive ni run_archive_pending).
         # I1 : état du tar du run précédent, lu AVANT l'écriture du blob neuf (comme prior_job_info).
         prior_run_archive_state = None
         if not is_restart and not params.get("dropdata"):
