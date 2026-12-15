@@ -134,13 +134,6 @@ func (r *UserGroupRepo) RemoveMember(groupID, email string) error {
 	return nil
 }
 
-func (r *UserGroupRepo) IsMember(groupID, email string) (bool, error) {
-	var n int64
-	err := r.db.Model(&db.UserGroupMember{}).
-		Where("group_id = ? AND email = ?", groupID, strings.ToLower(email)).Count(&n).Error
-	return n > 0, err
-}
-
 // Members returns the group's emails, sorted. An unknown group is
 // gorm.ErrRecordNotFound, never an empty list: the caller fails closed on it.
 func (r *UserGroupRepo) Members(groupID string) ([]string, error) {

@@ -78,15 +78,8 @@ func TestUserGroupRepo(t *testing.T) {
 		t.Fatalf("Members: %v %v", mem, err)
 	}
 
-	// case-insensitive IsMember
-	if ok, err := repo.IsMember(g.ID, "B@X.COM"); err != nil || !ok {
-		t.Fatalf("IsMember upper: %v %v", ok, err)
-	}
-	if ok, err := repo.IsMember(g.ID, "c@x.com"); err != nil || ok {
-		t.Fatalf("IsMember non-member: %v %v", ok, err)
-	}
-	if ok, _ := repo.IsMember(other.ID, "a@x.com"); ok {
-		t.Fatal("membership leaked across groups")
+	if mem, err := repo.Members(other.ID); err != nil || len(mem) != 0 {
+		t.Fatalf("membership leaked across groups: %v %v", mem, err)
 	}
 
 	// List
@@ -154,9 +147,6 @@ func TestUserGroupRepo_LookupErrorsSurface(t *testing.T) {
 	repo := NewUserGroupRepo(gdb)
 	sqlDB, _ := gdb.DB()
 	_ = sqlDB.Close()
-	if ok, err := repo.IsMember("g", "a@x.com"); err == nil || ok {
-		t.Fatalf("IsMember: want error, got %v %v", ok, err)
-	}
 	if _, err := repo.Members("g"); err == nil {
 		t.Fatal("Members: want error")
 	}

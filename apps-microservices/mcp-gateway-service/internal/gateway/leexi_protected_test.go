@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,12 +30,11 @@ const (
 )
 
 // fakeUserGroups implements ProtectedGroupLookup for one group "g-boss" set on
-// protectedServerID. looseMatch makes IsMember say yes to everybody, like a
-// MySQL collation that folds a look-alike email onto a member.
+// protectedServerID.
 type fakeUserGroups struct {
-	members                        []string
-	noGroup, looseMatch            bool
-	groupErr, memberErr, listError error
+	members             []string
+	noGroup             bool
+	groupErr, listError error
 }
 
 func (f *fakeUserGroups) ProtectedGroup(serverID string) (string, bool, error) {
@@ -44,10 +42,6 @@ func (f *fakeUserGroups) ProtectedGroup(serverID string) (string, bool, error) {
 		return "", false, f.groupErr
 	}
 	return "g-boss", true, nil
-}
-
-func (f *fakeUserGroups) IsMember(_, email string) (bool, error) {
-	return f.looseMatch || slices.Contains(f.members, strings.ToLower(email)), f.memberErr
 }
 
 func (f *fakeUserGroups) Members(string) ([]string, error) { return f.members, f.listError }
@@ -109,7 +103,10 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		{name: "level self", groups: bosses(), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin, protected: both, requester: uuidAdmin},
 		{name: "requester without Leexi user", groups: bosses(), leexi: users, email: "nobody@example.com", level: db.AccessLevelAll, protected: both},
 		{name: "requester with malformed uuid", groups: bosses(), leexi: users, email: "broken@example.com", level: db.AccessLevelAll, protected: both},
-		{name: "look-alike email is not a member", groups: with(func(g *fakeUserGroups) { g.looseMatch = true }), leexi: users, email: "bóss1@example.com", level: db.AccessLevelAll, protected: both},
+		{name: "look-alike email is not a member", groups: bosses(), leexi: users, email: "bóss1@example.com", level: db.AccessLevelAll, protected: both},
+		// strings.ToLower turns U+0130 into a plain "i".
+		{name: "email that lower-cases to a member is not a member", groups: with(func(g *fakeUserGroups) { g.members = []string{"admin@example.com"} }), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, protected: uuidAdmin},
+		{name: "email that lower-cases to a Leexi user is not that user", groups: bosses(), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, protected: both},
 
 		{name: "token with filter none uses the creator", groups: bosses(), leexi: users, creator: "creator@example.com", protected: both, requester: uuidOther},
 		{name: "token with a filter keeps it", groups: bosses(), leexi: users, creator: "admin@example.com", filter: otherFilter, allowed: uuidOther, protected: both, requester: uuidAdmin},
@@ -122,7 +119,6 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		{name: "no member resolves", groups: with(func(g *fakeUserGroups) { g.members = []string{"typo@example.com"} }), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin},
 
 		{name: "group lookup error", groups: with(func(g *fakeUserGroups) { g.groupErr = dbDown }), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},
-		{name: "membership error", groups: with(func(g *fakeUserGroups) { g.memberErr = dbDown }), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},
 		{name: "members error replaces the F2 value", groups: with(func(g *fakeUserGroups) { g.listError = dbDown }), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: leexiDenySentinel},
 		{name: "members error replaces the token filter", groups: with(func(g *fakeUserGroups) { g.listError = dbDown }), leexi: users, creator: "admin@example.com", filter: otherFilter, allowed: leexiDenySentinel},
 		{name: "Leexi user list fails", groups: bosses(), leexi: leexiadmin.NewClient(leexiUsersServer(t, ""), "tok"), email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},

@@ -152,9 +152,10 @@ func (sg *ScopedGateway) findLeexiUser(ctx context.Context, email string) *leexi
 // lower-cased emails and an error for an unknown group.
 type ProtectedGroupLookup interface {
 	ProtectedGroup(serverID string) (string, bool, error)
-	IsMember(groupID, email string) (bool, error)
 	Members(groupID string) ([]string, error)
 }
+
+var asciiEmailRe = regexp.MustCompile(`^[!-~]+$`)
 
 // leexiUUIDRe mirrors uuidRe in mcp-leexi-service (internal/transport/scope.go),
 // which refuses every call when one protected UUID does not match it.
@@ -208,18 +209,17 @@ func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (
 	if !ok {
 		return nil, "", errors.New("no requester email")
 	}
+	// strings.ToLower maps some non-ASCII letters to ASCII ones (U+0130 to "i"),
+	// so a non-ASCII email matches neither a member nor a Leexi user.
+	ascii := asciiEmailRe.MatchString(email)
 	email = strings.ToLower(email)
-	inGroup, err := sg.userGroups.IsMember(groupID, email)
-	if err != nil {
-		return nil, "", err
-	}
 	members, err := sg.userGroups.Members(groupID)
 	if err != nil {
 		return nil, "", err
 	}
-	// The exact match is needed too: MySQL's collation folds accents and
-	// control characters, so IsMember alone accepts look-alike emails.
-	if inGroup && slices.Contains(members, email) {
+	// Matched here, not in SQL: MySQL's collation folds accents and control
+	// characters, so a query would accept look-alike emails.
+	if ascii && slices.Contains(members, email) {
 		return nil, "", nil
 	}
 
@@ -235,7 +235,7 @@ func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (
 	for _, u := range users {
 		userEmail := strings.ToLower(u.Email)
 		valid := leexiUUIDRe.MatchString(u.UUID)
-		if requester == "" && valid && userEmail == email {
+		if requester == "" && ascii && valid && userEmail == email {
 			requester = u.UUID
 		}
 		if u.UUID == "" || !slices.Contains(members, userEmail) {
