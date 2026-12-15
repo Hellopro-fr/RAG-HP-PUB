@@ -170,3 +170,39 @@ func TestUserGroupRepo_MembersOfMissingGroup(t *testing.T) {
 		t.Fatalf("existing empty group: got %v %v", mem, err)
 	}
 }
+
+// Deleting a server drops its protected-group row: the row would otherwise block
+// the group's own delete for ever.
+func TestServerRepo_DeleteDropsProtectedGroup(t *testing.T) {
+	gdb := newUserGroupTestDB(t)
+	if err := gdb.Exec("CREATE TABLE mcp_servers (id TEXT PRIMARY KEY); INSERT INTO mcp_servers (id) VALUES ('srv-1'), ('srv-2')").Error; err != nil {
+		t.Fatalf("seed servers: %v", err)
+	}
+	groups := NewUserGroupRepo(gdb)
+	g, err := groups.Create("Bosses", "adm")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, id := range []string{"srv-1", "srv-2"} {
+		if err := groups.SetProtectedGroup(id, g.ID, "adm"); err != nil {
+			t.Fatalf("SetProtectedGroup(%s): %v", id, err)
+		}
+	}
+
+	servers := NewServerRepo(gdb, nil)
+	if err := servers.Delete("srv-1"); err != nil {
+		t.Fatalf("Delete srv-1: %v", err)
+	}
+	if _, found, err := groups.ProtectedGroup("srv-1"); err != nil || found {
+		t.Errorf("srv-1 row after delete: found=%t err=%v, want none", found, err)
+	}
+	if _, found, err := groups.ProtectedGroup("srv-2"); err != nil || !found {
+		t.Errorf("srv-2 row after deleting srv-1: found=%t err=%v, want kept", found, err)
+	}
+	if err := servers.Delete("srv-2"); err != nil {
+		t.Fatalf("Delete srv-2: %v", err)
+	}
+	if err := groups.Delete(g.ID); err != nil {
+		t.Errorf("Delete group after its servers are gone: %v", err)
+	}
+}
