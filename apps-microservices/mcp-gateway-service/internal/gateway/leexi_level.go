@@ -78,6 +78,8 @@ func (sg *ScopedGateway) injectLeexiHeader(ctx context.Context, headers map[stri
 			participants = append(participants, p)
 		}
 	}
+	// A static auth header of the backend row must not compete with this value.
+	deleteHeader(headers, LeexiAllowedParticipantsHeader)
 	if len(participants) == 0 {
 		log.Printf("[scoped] leexi filter mode=%q resolved to empty allow-list — sending deny sentinel", filter.Mode)
 		headers[LeexiAllowedParticipantsHeader] = leexiDenyAll
@@ -93,6 +95,7 @@ func (sg *ScopedGateway) injectLeexiLevelHeader(ctx context.Context, headers map
 		return
 	}
 	participants := sg.leexiLevelParticipants(ctx, level, email)
+	deleteHeader(headers, LeexiAllowedParticipantsHeader)
 	if len(participants) == 0 {
 		log.Printf("[scoped] leexi level=%s backend=%s — sending deny sentinel", level, serverID)
 		headers[LeexiAllowedParticipantsHeader] = leexiDenyAll

@@ -180,3 +180,56 @@ func TestLeexiTokenPathDropsEmpty(t *testing.T) {
 		})
 	}
 }
+
+// A static auth header of the backend row, whatever its case, never competes
+// with the computed value: BackendClient canonicalises names, so two spellings
+// would overwrite each other at random. At level all nothing is computed and
+// the static header stays.
+func TestLeexiLevelHeader_StaticHeader(t *testing.T) {
+	srv := leexiServerWithTeams(t)
+	defer srv.Close()
+	const static = "u-static"
+	backend := &BackendServer{ID: "srv-leexi", ToolPrefix: leexiToolPrefix, AuthHeaders: map[string]string{
+		"x-leexi-allowed-participants": static,
+		"X-LEEXI-Allowed-Participants": static,
+	}}
+	tokenFilter := func(uuids ...string) context.Context {
+		return context.WithValue(context.Background(), scopetoken.LeexiFilterContextKey,
+			&scopetoken.LeexiFilterContext{Mode: "users", AllowedUserUUIDs: uuids})
+	}
+
+	tests := []struct {
+		name  string
+		ctx   context.Context
+		level string // row of alice
+		want  string
+		count int
+	}{
+		{"level self", ctxWithEmail("alice@example.com"), db.AccessLevelSelf, "u-alice", 1},
+		{"level deny", ctxWithEmail("alice@example.com"), db.AccessLevelDeny, leexiDenySentinel, 1},
+		{"level all", ctxWithEmail("alice@example.com"), db.AccessLevelAll, static, 2},
+		{"token filter", tokenFilter("u-bob"), "", "u-bob", 1},
+		{"empty token filter", tokenFilter(""), "", leexiDenySentinel, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sg := &ScopedGateway{leexiAdmin: leexiadmin.NewClient(srv.URL, "tok")}
+			sg.SetAccessLevels(&fakeAccessLevels{rows: map[string]string{"srv-leexi|alice@example.com": tc.level}})
+			for range 20 { // map order is random
+				n := 0
+				for k, v := range sg.requestHeadersFor(tc.ctx, backend) {
+					if !strings.EqualFold(k, LeexiAllowedParticipantsHeader) {
+						continue
+					}
+					n++
+					if v != tc.want {
+						t.Fatalf("%s = %q, want %q", k, v, tc.want)
+					}
+				}
+				if n != tc.count {
+					t.Fatalf("%d spellings of the header sent, want %d", n, tc.count)
+				}
+			}
+		})
+	}
+}
