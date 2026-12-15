@@ -119,6 +119,8 @@ type Handler struct {
 	serverAuthRepo *repository.ServerAuthorizationRepo
 	// accessLevelRepo backs the /api/v1/server-access-levels admin CRUD.
 	accessLevelRepo *repository.ServerAccessLevelRepo
+	// userGroupRepo backs the /api/v1/user-groups and /api/v1/server-protected-groups admin API (F3).
+	userGroupRepo *repository.UserGroupRepo
 	// zohoImportRepo backs the /api/v1/zoho-imports/admin REST endpoints.
 	zohoImportRepo *repository.ZohoImportRepo
 	// hellodataLister fetches a hellodata backend's tools with an admin's

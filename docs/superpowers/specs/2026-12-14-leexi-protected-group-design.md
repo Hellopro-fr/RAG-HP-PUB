@@ -141,7 +141,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 1
 
 ### TODO 2 — Gateway: groups and protected-group admin API
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet medium)
 Depends on: TODO 1 (`UserGroupRepo`)
 Can run in parallel with: TODO 4, TODO 6
 Difficulty: D2 — admin CRUD with two guards

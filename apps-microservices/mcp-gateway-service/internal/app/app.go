@@ -404,6 +404,8 @@ func registerRESTAndOAuthServer(
 	gw.SetAccessLevels(repository.NewServerAccessLevelRepo(dbs.database))
 	apiHandler.SetServerAccessLevelRepo(repository.NewServerAccessLevelRepo(dbs.database))
 	log.Println("[main] server_access_levels wired into Gateway for the Leexi level header")
+	userGroupRepo := repository.NewUserGroupRepo(dbs.database)
+	apiHandler.SetUserGroupRepo(userGroupRepo)
 
 	// Service-level gate on Neo4j template instances: only gateway admins and
 	// holders of a server_authorizations grant on the instance may see or call

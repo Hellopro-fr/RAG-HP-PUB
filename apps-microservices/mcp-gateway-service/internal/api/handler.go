@@ -260,6 +260,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		h.handleDeleteServerAccessLevel(w, r)
 	})
 
+	// Admin-only user groups and per-server protected group (F3). Always
+	// mounted; the handlers return 503 when the repo is not wired.
+	apiMux.HandleFunc("/api/v1/user-groups", h.handleUserGroups)
+	apiMux.HandleFunc("/api/v1/user-groups/", h.handleUserGroupByPath)
+	apiMux.HandleFunc("/api/v1/server-protected-groups", h.handleServerProtectedGroups)
+
 	// ── Install guide admin routes ────────────────────────────────────────────
 	if h.installGuideRepo != nil {
 		apiMux.HandleFunc("/api/v1/install-guides/executors", h.handleExecutors)
@@ -602,7 +608,8 @@ func roleCheckMiddleware(next http.Handler) http.Handler {
 // isAdminOnly returns true when the path+method combination requires admin role.
 func isAdminOnly(path, method string) bool {
 	// Server-authorizations admin CRUD is always admin-only (read + write).
-	if strings.HasPrefix(path, "/api/v1/server-authorizations") || strings.HasPrefix(path, "/api/v1/server-access-levels") {
+	if strings.HasPrefix(path, "/api/v1/server-authorizations") || strings.HasPrefix(path, "/api/v1/server-access-levels") ||
+		strings.HasPrefix(path, "/api/v1/user-groups") || strings.HasPrefix(path, "/api/v1/server-protected-groups") {
 		return true
 	}
 	// All zoho-imports endpoints (admin singleton + collection list + per-ID) are admin-only.
