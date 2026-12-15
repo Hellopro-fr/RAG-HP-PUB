@@ -80,6 +80,43 @@ callers). A header parsed to zero valid UUIDs is treated as "deny-all", not
 "unrestricted" — the context carries an explicit `restricted` flag so empty
 allow-lists fail closed.
 
+## Protected-group enforcement
+
+The gateway may also hide the calls of a protected group of Leexi users. This
+filter is AND-ed with the participant scope above.
+
+| Header | Value | Absent or empty |
+|---|---|---|
+| `X-Leexi-Protected-Participants` | comma-separated user UUIDs | no protection |
+| `X-Leexi-Requester-UUID` | one user UUID | the requester is part of no call |
+
+A user is "part of a call" when they are its `owner` or in `participating_users`.
+`speakers[].uuid` is not a user id: Leexi's docs give the same person another uuid
+there. A call is decided in this order (`checkCallProtected`):
+
+1. `participating_users` cannot be read in full: refused.
+2. The requester is part of the call: visible.
+3. A protected user is part of the call: refused.
+4. The owner cannot be read, `speakers` is present but unreadable, or a speaker
+   whose `is_user` is not `false` matches no participant by uuid or email: refused.
+5. Otherwise: visible.
+
+UUIDs and emails are compared case-insensitively. A protected header with no valid
+UUID or with one malformed entry refuses every call. Repeated headers are joined;
+more than one requester means no requester.
+
+- `get_call_transcript` and `get_call_summary` refuse a hidden call.
+- `search_calls` drops hidden calls and refills from at most 5 more Leexi pages. It
+  returns only `{"data", "page", "items", "next_page"}`, without Leexi's totals,
+  which count the hidden calls.
+  - Leexi pages are used whole, so `data` can hold more than `items` calls. The
+    client must continue from `next_page` (not `page + 1`) until it is `null`.
+  - `next_page` can be set with a short or empty `data`: the 5-page ceiling was
+    reached, or that page failed. A failure of the first page is an error.
+  - `page` is clamped to at least 1 and `items` to 1-100.
+  - A list item without readable participants or without speakers costs one extra
+    `GET /calls/{uuid}`; it is dropped when that fails.
+
 ## Environment Variables
 
 | Variable | Default | Description |

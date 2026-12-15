@@ -267,7 +267,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 5
 
 ### TODO 6 — mcp-leexi-service: enforce the protected group
-Owner: claude          Status: todo
+Owner: claude          Status: done (opus high, 1 fix round)
 Depends on: none (contract of spec §4)
 Can run in parallel with: TODO 1, TODO 2, TODO 3, TODO 4, TODO 5
 Difficulty: D3 — access control + search refill
