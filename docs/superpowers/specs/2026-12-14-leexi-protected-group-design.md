@@ -168,7 +168,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 2
 
 ### TODO 3 — Gateway: send the protection headers
-Owner: claude          Status: todo
+Owner: claude          Status: done (opus high)
 Depends on: TODO 1, TODO 4
 Can run in parallel with: TODO 5, TODO 6
 Difficulty: D3 — access-control path, fail-closed rules, token path

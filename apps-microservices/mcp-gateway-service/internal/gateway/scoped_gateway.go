@@ -75,6 +75,14 @@ const (
 // import; both sides MUST stay in sync.
 const LeexiAllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 
+// Protected-group headers, read by mcp-leexi-service (internal/transport/scope.go):
+// calls in which a protected user speaks are hidden unless the requester speaks
+// too. Both sides MUST stay in sync.
+const (
+	LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"
+	LeexiRequesterUUIDHeader         = "X-Leexi-Requester-UUID"
+)
+
 // RingoverAllowedUserIDsHeader mirrors the constant defined in
 // mcp-ringover-service (transport.AllowedUserIDsHeader). Both sides MUST stay
 // in sync.
@@ -148,6 +156,9 @@ type ScopedGateway struct {
 	// accessLevels (optional) holds per-user server_access_levels rows read
 	// by EffectiveLeexiLevel. nil = no row for anybody.
 	accessLevels AccessLevelLookup
+	// userGroups (optional) gives the protected group of a Leexi server, read
+	// by injectLeexiProtection. nil = no protected group.
+	userGroups ProtectedGroupLookup
 }
 
 // NewScopedGateway creates a handler that only exposes tools/resources/prompts
@@ -170,6 +181,7 @@ func NewScopedGateway(gw *Gateway, allowedServerIDs map[string]bool, allowedTool
 		zohoCatalog:   gw.zohoCatalog,
 		neo4jAccess:   gw.neo4jAccess,
 		accessLevels:  gw.accessLevels,
+		userGroups:    gw.userGroups,
 	}
 }
 
@@ -633,6 +645,7 @@ func (sg *ScopedGateway) requestHeadersFor(ctx context.Context, backend *Backend
 	// the token filter. Step 0 never applies to Leexi.
 	if backend.ToolPrefix == leexiToolPrefix {
 		sg.injectLeexiHeader(ctx, headers, backend.ID)
+		sg.injectLeexiProtection(ctx, headers, backend.ID)
 		return headers
 	}
 

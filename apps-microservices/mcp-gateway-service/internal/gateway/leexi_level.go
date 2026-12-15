@@ -2,7 +2,11 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"log"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 
 	"mcp-gateway/internal/db"
@@ -139,4 +143,109 @@ func (sg *ScopedGateway) findLeexiUser(ctx context.Context, email string) *leexi
 		return nil
 	}
 	return user
+}
+
+// ProtectedGroupLookup abstracts repository.UserGroupRepo. Members returns
+// lower-cased emails and an error for an unknown group.
+type ProtectedGroupLookup interface {
+	ProtectedGroup(serverID string) (string, bool, error)
+	IsMember(groupID, email string) (bool, error)
+	Members(groupID string) ([]string, error)
+}
+
+// leexiUUIDRe mirrors uuidRe in mcp-leexi-service (internal/transport/scope.go),
+// which refuses every call when one protected UUID does not match it.
+var leexiUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// injectLeexiProtection adds the protected-group headers (F3 spec 3-4) after
+// injectLeexiHeader, whatever that one decided. On any error the deny sentinel
+// replaces every Leexi header.
+func (sg *ScopedGateway) injectLeexiProtection(ctx context.Context, headers map[string]string, serverID string) {
+	// Static auth headers of the backend row must not fake these two.
+	deleteHeader(headers, LeexiProtectedParticipantsHeader)
+	deleteHeader(headers, LeexiRequesterUUIDHeader)
+
+	protected, requester, err := sg.leexiProtection(ctx, serverID)
+	if err != nil {
+		log.Printf("[scoped] leexi protected group backend=%s: %v — sending deny sentinel", serverID, err)
+		deleteHeader(headers, LeexiAllowedParticipantsHeader)
+		headers[LeexiAllowedParticipantsHeader] = leexiDenyAll
+		return
+	}
+	if len(protected) == 0 {
+		return
+	}
+	headers[LeexiProtectedParticipantsHeader] = strings.Join(protected, ",")
+	if requester != "" {
+		headers[LeexiRequesterUUIDHeader] = requester
+	}
+}
+
+// deleteHeader removes name from headers in any letter case.
+func deleteHeader(headers map[string]string, name string) {
+	maps.DeleteFunc(headers, func(k, _ string) bool { return strings.EqualFold(k, name) })
+}
+
+// leexiProtection returns the Leexi UUIDs of serverID's protected group and the
+// requester's own UUID ("" = none). An empty list means nothing to protect: no
+// group, requester in the group, or no member with a Leexi user. The caller
+// must deny on error.
+func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (protected []string, requester string, err error) {
+	if sg.userGroups == nil {
+		return nil, "", nil
+	}
+	groupID, found, err := sg.userGroups.ProtectedGroup(serverID)
+	if err != nil || !found {
+		return nil, "", err
+	}
+	email, ok := scopetoken.EndUserEmailFromContext(ctx)
+	if !ok {
+		email, ok = scopetoken.CreatorEmailFromContext(ctx)
+	}
+	if !ok {
+		return nil, "", errors.New("no requester email")
+	}
+	email = strings.ToLower(email)
+	inGroup, err := sg.userGroups.IsMember(groupID, email)
+	if err != nil {
+		return nil, "", err
+	}
+	members, err := sg.userGroups.Members(groupID)
+	if err != nil {
+		return nil, "", err
+	}
+	// The exact match is needed too: MySQL's collation folds accents and
+	// control characters, so IsMember alone accepts look-alike emails.
+	if inGroup && slices.Contains(members, email) {
+		return nil, "", nil
+	}
+
+	// Not FindUserByEmail: its error does not tell "no such user" from an outage.
+	users, err := sg.leexiAdmin.ListUsers(ctx, false)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(users) == 0 {
+		return nil, "", errors.New("empty Leexi user list")
+	}
+	resolved := make(map[string]bool, len(members))
+	for _, u := range users {
+		userEmail := strings.ToLower(u.Email)
+		valid := leexiUUIDRe.MatchString(u.UUID)
+		if requester == "" && valid && userEmail == email {
+			requester = u.UUID
+		}
+		if u.UUID == "" || !slices.Contains(members, userEmail) {
+			continue
+		}
+		if !valid {
+			return nil, "", errors.New("a protected-group member has a malformed Leexi UUID")
+		}
+		protected = append(protected, u.UUID)
+		resolved[userEmail] = true
+	}
+	if n := len(members) - len(resolved); n > 0 {
+		log.Printf("[scoped] leexi backend=%s: %d protected-group member(s) without a Leexi user are not protected", serverID, n)
+	}
+	return protected, requester, nil
 }
