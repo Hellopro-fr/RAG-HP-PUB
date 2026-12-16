@@ -14,6 +14,7 @@ type ServiceRepo interface {
 	Create(c *db.OAuth2Client) error
 	GetByID(id string) (*db.OAuth2Client, error)
 	GetByClientID(id string) (*db.OAuth2Client, error)
+	NameExists(name string) (bool, error)
 	Update(id string, fields map[string]interface{}) error
 	Delete(id string) error
 	List(limit, offset int) ([]db.OAuth2Client, int64, error)
@@ -85,6 +86,15 @@ func (h *adminServiceHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" || len(req.RedirectURIs) == 0 {
 		writeJSONErr(w, http.StatusBadRequest, "invalid_request", "name and redirect_uris required")
+		return
+	}
+	taken, err := h.deps.Repo.NameExists(req.Name)
+	if err != nil {
+		writeJSONErr(w, http.StatusInternalServerError, "server_error", "name check failed")
+		return
+	}
+	if taken {
+		writeJSONErr(w, http.StatusConflict, "name_taken", "a service with this name already exists")
 		return
 	}
 	clientID := randB64(24)

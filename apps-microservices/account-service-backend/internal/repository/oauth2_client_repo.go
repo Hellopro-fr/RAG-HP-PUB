@@ -37,12 +37,20 @@ func (r *OAuth2ClientRepo) GetByClientID(clientID string) (*db.OAuth2Client, err
 	return &c, nil
 }
 
+// GetByName returns the oldest active client with that name.
 func (r *OAuth2ClientRepo) GetByName(name string) (*db.OAuth2Client, error) {
 	var c db.OAuth2Client
-	if err := r.g.Where("name = ? AND is_active = ?", name, true).First(&c).Error; err != nil {
+	if err := r.g.Where("name = ? AND is_active = ?", name, true).Order("created_at, id").Take(&c).Error; err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// NameExists also counts inactive clients: they can be activated again.
+func (r *OAuth2ClientRepo) NameExists(name string) (bool, error) {
+	var n int64
+	err := r.g.Model(&db.OAuth2Client{}).Where("name = ?", name).Count(&n).Error
+	return n > 0, err
 }
 
 func (r *OAuth2ClientRepo) Update(id string, fields map[string]interface{}) error {
