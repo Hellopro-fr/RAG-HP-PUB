@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -104,7 +105,8 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 
 		// Capture response.
 		rc := &responseCapture{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rc, r)
+		var actor string // set by WithUserEmail when the user is signed in
+		next.ServeHTTP(rc, r.WithContext(context.WithValue(r.Context(), contextKeyAuditActor, &actor)))
 
 		if isAPIWrite && !isMultipart && auditBuf.Len() > 0 {
 			requestBody = sanitizeBody(auditBuf.String())
@@ -118,7 +120,7 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 		action, resourceType, resourceID := classifyRequest(method, path)
 
 		entry := &db.AuditLog{
-			UserEmail:      UserEmailFromContext(r.Context()),
+			UserEmail:      fitColumn(actor, 255),
 			Action:         fitColumn(action, 50),
 			ResourceType:   fitColumn(resourceType, 50),
 			ResourceID:     fitColumn(resourceID, 255),

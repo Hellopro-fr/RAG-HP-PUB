@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"mcp-gateway/internal/db"
@@ -289,5 +290,43 @@ func TestAuditMiddleware_MultipartHeaderIsNotStored(t *testing.T) {
 	r.Header.Set("Content-Type", "multipart/form-data; boundary=\xff"+strings.Repeat("A", 70000))
 	if got := auditEntry(r, http.StatusOK, "").RequestBody; got != "[multipart upload]" {
 		t.Errorf("stored body starts with %.60q, want [multipart upload]", got)
+	}
+}
+
+// Audit wraps the sign-in middleware, which puts the email in a copy of the
+// request that audit never sees.
+func TestAuditMiddleware_RecordsWhoActed(t *testing.T) {
+	const secret, email = "test-secret", "admin@example.com"
+	token, err := SignJWT(secret, Claims{Email: email, Exp: time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setCookie := func(token string) string {
+		w := httptest.NewRecorder()
+		if err := SetSession(w, secret, SessionData{Email: email, Token: token}, false); err != nil {
+			t.Fatal(err)
+		}
+		return w.Header().Get("Set-Cookie")
+	}
+	var seen string
+	m := &AuditMiddleware{ch: make(chan *db.AuditLog, 1)}
+	h := m.Wrap(Middleware(Config{Enabled: true, JWTSecret: secret}, nil)(
+		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen = UserEmailFromContext(r.Context()) })))
+
+	// In this order: a refused request must not get the author of the previous one.
+	for _, tc := range []struct{ name, header, value, want string }{
+		{"bearer token", "Authorization", "Bearer " + token, email},
+		{"session cookie", "Cookie", setCookie(token), email},
+		{"session with a bad token", "Cookie", setCookie("bad"), ""},
+		{"not signed in", "X-None", "", ""},
+	} {
+		seen = ""
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/servers", nil)
+		r.Header.Set(tc.header, tc.value)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+
+		if got := (<-m.ch).UserEmail; got != tc.want || seen != tc.want {
+			t.Errorf("%s: stored %q, handler saw %q, want %q", tc.name, got, seen, tc.want)
+		}
 	}
 }

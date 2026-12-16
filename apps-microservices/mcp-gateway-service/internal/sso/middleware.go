@@ -174,7 +174,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		_ = m.repo.Touch(sid)
 
 		ctx := r.Context()
-		ctx = context.WithValue(ctx, auth.ContextKeyUserEmail, sess.Email)
+		ctx = auth.WithUserEmail(ctx, sess.Email)
 		ctx = injectName(ctx, m.users, sess.Email)
 		ctx = injectRole(ctx, m.users, sess.Email)
 		next.ServeHTTP(w, r.WithContext(ctx))

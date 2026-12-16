@@ -23,6 +23,9 @@ const (
 	ContextKeyUserEmail contextKey = "user_email"
 	// ContextKeyUserName is the context key for the authenticated user's display name.
 	ContextKeyUserName contextKey = "user_display_name"
+	// contextKeyAuditActor holds a *string. Audit wraps the sign-in middleware,
+	// so it cannot see the context that sign-in gives to the next handler.
+	contextKeyAuditActor contextKey = "audit_actor"
 )
 
 // UserEmailFromContext extracts the authenticated user's email from the request context.
@@ -32,6 +35,15 @@ func UserEmailFromContext(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// WithUserEmail returns ctx with the authenticated user's email, and gives the
+// email to the audit entry of the request.
+func WithUserEmail(ctx context.Context, email string) context.Context {
+	if actor, ok := ctx.Value(contextKeyAuditActor).(*string); ok {
+		*actor = email
+	}
+	return context.WithValue(ctx, ContextKeyUserEmail, email)
 }
 
 // UserNameFromContext extracts the authenticated user's display name from the request context.
@@ -114,7 +126,7 @@ func Middleware(cfg Config, userRepo UserRepo) func(http.Handler) http.Handler {
 				claims, err := ValidateJWT(token, cfg.JWTSecret, cfg.JWTAudience)
 				if err == nil {
 					ctx := r.Context()
-					ctx = context.WithValue(ctx, ContextKeyUserEmail, claims.Email)
+					ctx = WithUserEmail(ctx, claims.Email)
 					ctx = context.WithValue(ctx, ContextKeyUserName, claims.Name)
 					ctx = injectRole(ctx, claims.Email, userRepo)
 					next.ServeHTTP(w, r.WithContext(ctx))
@@ -154,7 +166,7 @@ func Middleware(cfg Config, userRepo UserRepo) func(http.Handler) http.Handler {
 
 			// Inject user identity from session cookie
 			ctx := r.Context()
-			ctx = context.WithValue(ctx, ContextKeyUserEmail, session.Email)
+			ctx = WithUserEmail(ctx, session.Email)
 			ctx = context.WithValue(ctx, ContextKeyUserName, session.DisplayName)
 			ctx = injectRole(ctx, session.Email, userRepo)
 			next.ServeHTTP(w, r.WithContext(ctx))
