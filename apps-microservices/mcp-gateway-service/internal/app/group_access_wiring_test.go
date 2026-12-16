@@ -174,7 +174,11 @@ func TestGroupAccessWired(t *testing.T) {
 			}
 			query := url.Values{"client_id": {"client-1"}, "redirect_uri": {"https://client.example.com/cb"}}
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/oauth2/authorize/info?"+query.Encode(), nil)
-			req.Header.Set("Authorization", "Bearer "+token)
+			cookie := httptest.NewRecorder()
+			if err := auth.SetSession(cookie, secret, auth.SessionData{Email: email, Token: token}, false); err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Cookie", cookie.Header().Get("Set-Cookie"))
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {

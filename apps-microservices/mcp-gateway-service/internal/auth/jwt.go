@@ -20,7 +20,18 @@ type Claims struct {
 	Iat      int64  `json:"iat,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Email    string `json:"email,omitempty"`
+	// TokenType is set on the access tokens of MCP clients, never on login tokens.
+	TokenType string `json:"token_type,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// GetExpirationTime gives Exp to the jwt library: when a token is decoded, Exp
+// is filled and the embedded ExpiresAt stays empty.
+func (c Claims) GetExpirationTime() (*jwt.NumericDate, error) {
+	if c.Exp == 0 {
+		return nil, nil
+	}
+	return jwt.NewNumericDate(time.Unix(c.Exp, 0)), nil
 }
 
 // SignJWT creates an HS256 JWT with the given claims.
@@ -42,6 +53,7 @@ func SignJWT(secret string, claims Claims) (string, error) {
 func ValidateJWT(tokenStr, secret, audience string) (*Claims, error) {
 	parserOpts := []jwt.ParserOption{
 		jwt.WithValidMethods([]string{"HS256"}),
+		jwt.WithExpirationRequired(),
 		// Do not use WithAudience — external auth tokens may omit aud claim.
 		// Audience is checked manually below when present.
 	}
@@ -64,6 +76,11 @@ func ValidateJWT(tokenStr, secret, audience string) (*Claims, error) {
 	claims, ok := token.Claims.(*Claims)
 	if !ok || !token.Valid {
 		return nil, ErrTokenInvalid
+	}
+
+	// The access token of an MCP client is not a login.
+	if claims.TokenType == "oauth2_access" {
+		return nil, fmt.Errorf("%w: MCP client access token", ErrTokenInvalid)
 	}
 
 	// Check audience manually: only enforce if the token carries an aud claim
