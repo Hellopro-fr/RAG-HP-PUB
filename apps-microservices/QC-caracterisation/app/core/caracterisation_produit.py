@@ -1116,10 +1116,14 @@ class CaracterisationProduitGenerator:
     
     async def _charger_jeu(
         self,
-        id_categorie: str
+        id_categorie: str,
+        test: bool = False
     ) -> Tuple[List[Dict[str, Any]], Dict[Any, Dict]]:
         """
         Charge le jeu de caractéristiques final d'une catégorie et le prépare pour le LLM.
+
+        Args:
+            test: test par lots Claude ; l'API v2 ne renvoie alors que la première moitié du jeu
 
         Returns:
             Tuple (caracteristiques_for_llm, jeu_carac_dict) : la liste nettoyée pour le
@@ -1128,8 +1132,11 @@ class CaracterisationProduitGenerator:
         Raises:
             Exception si le jeu est introuvable ou vide
         """
+        donnees = {"id_categorie": id_categorie}
+        if test:
+            donnees["test"] = 1
         jeu_caracteristique = await self.api_client.post(
-            "caracteristique", "final", "get", {"id_categorie": id_categorie}
+            "caracteristique", "final", "get", donnees
         )
         if not jeu_caracteristique:
             raise Exception("Jeu de caractéristiques non trouvé")

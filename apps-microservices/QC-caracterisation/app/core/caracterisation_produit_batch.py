@@ -410,7 +410,7 @@ class CaracterisationProduitBatch:
         prompt = await utils.get_prompt(self.PROMPT_CARACTERISATION_ID)
         if not prompt or not prompt.get("contenu_prompt"):
             raise Exception(f"Impossible de charger le prompt {self.PROMPT_CARACTERISATION_ID}")
-        caracteristiques_for_llm, _ = await self.generateur._charger_jeu(id_categorie)
+        caracteristiques_for_llm, _ = await self.generateur._charger_jeu(id_categorie, test=True)
         produits = await self.api_client.post(
             "caracterisation", "produits_bo", "get",
             {"id_categorie": id_categorie, "source": "bo", "test": 1})
@@ -587,7 +587,7 @@ class CaracterisationProduitBatch:
             if id_categorie in enregistrees:
                 continue
             try:
-                _, jeu_carac_dict = await self.generateur._charger_jeu(id_categorie)
+                _, jeu_carac_dict = await self.generateur._charger_jeu(id_categorie, test=True)
             except Exception as e:
                 logger.error(f"Lot {id_lot} : jeu de la catégorie {id_categorie} indisponible ({e})")
                 continue
