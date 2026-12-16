@@ -95,7 +95,7 @@ Rollback: the previous image runs with the new table present. It applies no hidi
 ## 8. Out of scope
 
 - Groups on servers other than Leexi.
-- `audit_logs`: account-service and the gateway also share this table name. Broken when both services create it (checked 2026-12-16 on a local shared MySQL): each model adds NOT NULL columns that the other does not fill, so every insert of both services fails with Error 1364. account-service ignores the error. Production not checked. Separate task.
+- `audit_logs`: account-service and the gateway also share this table name. Broken when both services create it (checked 2026-12-16 on a local shared MySQL): each model adds NOT NULL columns that the other does not fill, so every insert of both services fails with Error 1364. account-service ignores the error. Confirmed in production, fixed by B1: account-service uses `account_audit_logs` (`2026-12-16-audit-log-shared-table-design.md`).
 
 ## 9. TODOs
 
@@ -257,7 +257,7 @@ Scope: in — the two handlers and tests / out — group create, rename, delete.
 
 Where: `apps-microservices/account-service-backend/internal/api/admin_group_handlers.go`, `admin_group_handlers_test.go`, the service `CLAUDE.md`.
 Contract: `writeJSONErr(w, 403, "own_membership", "you cannot change your own group membership")`. Compare after trim, case-insensitive. An empty or non-printable-ASCII caller or target email is refused too (403 for the caller, 400 for the target): MySQL folds accents, so a look-alike could reach the caller's row.
-Known limit: an admin can still delete and recreate a group; the audit log should record it, but its inserts fail (see `audit_logs` in §8).
+Known limit: an admin can still delete and recreate a group; the audit log records it since B1 (see `audit_logs` in §8).
 Config / env: none.
 
 Done when: tests cover own email on add and remove, another case, spaces, an accented variant, another person still works.

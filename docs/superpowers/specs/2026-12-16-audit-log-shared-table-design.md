@@ -29,13 +29,13 @@ Deletion of old entries, changes to the audit pages, the tool name in MCP entrie
 
 ## 5. Deployment and rollback
 1. account-service-backend first. It creates `account_audit_logs` and no longer touches `audit_logs`.
-2. mcp-gateway-service second. It makes `event` optional, then recording starts.
+2. mcp-gateway-service second. It makes `event` optional, then recording starts. This first start rebuilds the table (about 20 s for 262,000 rows on a busy test machine) and waits for open transactions on it: do not deploy during a database backup.
 
-In the other order, a restart of the old account-service can make `event` required again.
+The other order also works for the gateway: a restart of the old account-service does not make `event` required again (checked with both real services on MySQL 8.0.46, see TODO 4).
 
 Check after the deployment: add and remove a test member in a group, change something in the gateway, then look at both audit pages. The gateway log must not show `[audit] failed to insert audit log`.
 
-Rollback: both previous images start with the new table and the optional column present. A rollback of account-service can make `event` required again; the gateway then stops recording, with the log line above, until it restarts after account-service is updated.
+Rollback: both previous images start with the new table and the optional column present. After a rollback of account-service, its own entries are lost again (old fault), and the gateway keeps recording.
 
 After one week: `SELECT COUNT(*), MIN(created_at) FROM audit_logs WHERE resource_type = 'mcp' AND created_at > '2026-12-16'`.
 
@@ -43,7 +43,7 @@ After one week: `SELECT COUNT(*), MIN(created_at) FROM audit_logs WHERE resource
 Owner of all TODOs: claude, unless reassigned. TODO 1, 2 and 3 touch different files and can run in parallel. TODO 4 comes last.
 
 ### TODO 1 — account-service: own audit table, and log insert errors
-Owner: claude          Status: todo
+Owner: claude          Status: done
 Depends on: none
 Can run in parallel with: TODO 2, TODO 3
 Difficulty: D2 — new table in production, small code change
@@ -73,7 +73,7 @@ Checklist before commit:
 - [ ] Diff touches only the files above
 
 ### TODO 2 — Gateway: `event` no longer blocks inserts
-Owner: claude          Status: todo
+Owner: claude          Status: done
 Depends on: none (deploy order: after TODO 1, see §5)
 Can run in parallel with: TODO 1, TODO 3
 Difficulty: D3 — schema change on a production table at startup
@@ -86,9 +86,9 @@ Scope: in — one startup step, tests / out — drop of columns or indexes, chan
 
 Where (under `apps-microservices/mcp-gateway-service/internal/db`): `mysql.go`, `account_service_test.go`.
 Contract:
-- In `Connect`, after AutoMigrate, next to the `mcp_headers` step: if `audit_logs` has a column `event`, run `ALTER TABLE audit_logs MODIFY event varchar(32) NULL`. On error, log a warning and continue, like the `mcp_headers` step: a missing audit entry must not stop the gateway.
+- In `Connect`, after AutoMigrate, next to the `mcp_headers` step: if `audit_logs` has a required (NOT NULL) column `event`, run `ALTER TABLE audit_logs MODIFY event varchar(32) NULL`. On error, log a warning and continue, like the `mcp_headers` step: a missing audit entry must not stop the gateway.
 - `accountServiceTables` also lists `account_audit_logs`, so that `TestNoAccountServiceTables` guards it.
-Approach: the step runs at each start and is safe to repeat. A fresh database has no `event` column and skips it.
+Approach: the step reads `information_schema` and runs the ALTER only once. An ALTER at each start would wait for every open transaction on the table (review finding, 2026-12-16). A fresh database has no `event` column and skips it.
 Config / env: none.
 
 Done when: `TestConnectRepairsSharedAuditTable` (real MySQL, needs `MCP_TEST_MYSQL_DSN`) starts from the production shape of `audit_logs` (columns of both services, one old gateway row), shows that an insert fails before `Connect`, then that it succeeds after it, that the old row is unchanged, and that a second `Connect` works.
@@ -101,7 +101,7 @@ Checklist before commit:
 - [ ] Diff touches only the two files
 
 ### TODO 3 — Gateway: hide secrets in stored request bodies
-Owner: claude          Status: todo
+Owner: claude          Status: done
 Depends on: none
 Can run in parallel with: TODO 1, TODO 2
 Difficulty: D3 — secrets
@@ -115,7 +115,7 @@ Scope: in — `sanitizeBody` / out — what is audited, response bodies, the aud
 Where (under `apps-microservices/mcp-gateway-service/internal/auth`): `audit.go`, `audit_test.go`.
 Contract: `sanitizeBody(body string) string`
 - Valid JSON: at any depth, objects and arrays included, replace the whole value of a sensitive key with `"***"`, whatever its type. Other values stay, large numbers included.
-- A key is sensitive when its lower-case form, without `-` and `_`, contains `password`, `secret`, `token`, `authorization`, `apikey`, `credential`, `cookie` or `privatekey`, or is `headers`, `authheaders`, `mcpheaders`, `env`, `args`, `mcpargs` or `stdioargs`.
+- A key is sensitive when its lower-case form, without `-` and `_`, contains `password`, `secret`, `token`, `authorization`, `apikey`, `credential`, `cookie` or `privatekey`, or ends with `headers`, `env` or `args` (amended 2026-12-16: the first list missed the real fields `mcp_env`, `default_env` and `extra_env`).
 - Anything else (cut at 10 KB, or not JSON): store `[body not recorded: not valid JSON or over 10 KB]`. A partial body cannot be checked.
 - Empty body: stays empty.
 Approach: `encoding/json` with `UseNumber`, and one recursive function. Known limit, in a comment: a secret inside the value of another key, such as a token in a `url`, is not detected.
@@ -131,7 +131,7 @@ Checklist before commit:
 - [ ] Diff touches only the two files
 
 ### TODO 4 — Check both services together, then the docs
-Owner: claude          Status: todo
+Owner: claude          Status: done
 Depends on: TODO 1, TODO 2, TODO 3
 Can run in parallel with: none
 Difficulty: D1
