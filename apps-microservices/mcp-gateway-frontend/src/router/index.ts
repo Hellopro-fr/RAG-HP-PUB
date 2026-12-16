@@ -285,12 +285,6 @@ const router = createRouter({
       meta: { requiresAuth: true, title: 'Serveur Autorisation', minRole: 'admin' }
     },
     {
-      path: '/admin/groups',
-      name: 'user-groups',
-      component: () => import('@/views/UserGroupsView.vue'),
-      meta: { requiresAuth: true, title: 'Groupes', minRole: 'admin' }
-    },
-    {
       path: '/audit-logs',
       name: 'audit-logs',
       component: () => import('@/views/AuditLogView.vue'),
