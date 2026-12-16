@@ -5,14 +5,14 @@ Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, sa
 
 ## 1. Where it stands
 
-**Do not deploy this branch yet.** TODOs 4 and 5 are missing: there is no way to set the order of the groups, and the frontend still calls removed routes.
+**Do not deploy this branch yet.** TODO 5 is missing: the frontend still calls removed routes.
 
 | TODO | State |
 |---|---|
 | 1. Gateway boot fix, table `server_group_levels` | Done, reviewed (`989a2f301`) |
 | 2. Cached client of the account-service directory | Done, reviewed (`721c8ffd9`) |
 | 3. The group rule | Done, reviewed (`41b582d8c`) |
-| 4. Admin API for the order | Not started |
+| 4. Admin API for the order | Done, reviewed |
 | 5. Frontend: order in the "Accès" window | Not started, depends on 4 |
 | 6. account-service: nobody changes their own membership | Done, reviewed (`15103b9db`) |
 | 7. Docs | Not started, last |

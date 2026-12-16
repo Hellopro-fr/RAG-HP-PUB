@@ -404,11 +404,14 @@ func registerRESTAndOAuthServer(
 	log.Println("[main] server_authorizations wired into Gateway for full-access bypass")
 	// The admin handlers edit the individual rows; every reader of a level gets
 	// the group rule. Without one of the three Set*(groupAccess) calls that rule
-	// is off there with no error: TestGroupAccessWired covers them.
+	// is off there with no error: TestGroupAccessWired covers them. A missing
+	// SetServerGroupLevels answers 503: its "admin API" subtest covers it.
 	accessLevelRepo := repository.NewServerAccessLevelRepo(dbs.database)
 	apiHandler.SetServerAccessLevelRepo(accessLevelRepo)
-	groupAccess := gateway.NewGroupAccess(accessLevelRepo, repository.NewServerGroupLevelRepo(dbs.database),
-		accountdir.New(cfg.AccountInternalURL, cfg.AccountInternalToken))
+	groupLevelRepo := repository.NewServerGroupLevelRepo(dbs.database)
+	accountDir := accountdir.New(cfg.AccountInternalURL, cfg.AccountInternalToken)
+	groupAccess := gateway.NewGroupAccess(accessLevelRepo, groupLevelRepo, accountDir)
+	apiHandler.SetServerGroupLevels(groupLevelRepo, accountDir) // same directory cache as the rule
 	gw.SetAccessLevels(groupAccess)
 	gw.SetGroupAccess(groupAccess)
 	log.Println("[main] access levels wired into Gateway (server_access_levels, then account-service groups)")

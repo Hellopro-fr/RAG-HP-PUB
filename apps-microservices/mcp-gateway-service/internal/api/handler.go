@@ -260,6 +260,20 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		h.handleDeleteServerAccessLevel(w, r)
 	})
 
+	// Admin-only order and level of the account-service groups (Leexi only).
+	// Always mounted; the handlers return 503 when not wired.
+	apiMux.HandleFunc("/api/v1/server-group-levels", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			h.handleListServerGroupLevels(w, r)
+		case http.MethodPut:
+			h.handleSetServerGroupLevels(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		}
+	})
+
 	// ── Install guide admin routes ────────────────────────────────────────────
 	if h.installGuideRepo != nil {
 		apiMux.HandleFunc("/api/v1/install-guides/executors", h.handleExecutors)
@@ -602,7 +616,7 @@ func roleCheckMiddleware(next http.Handler) http.Handler {
 // isAdminOnly returns true when the path+method combination requires admin role.
 func isAdminOnly(path, method string) bool {
 	// Server-authorizations admin CRUD is always admin-only (read + write).
-	if strings.HasPrefix(path, "/api/v1/server-authorizations") || strings.HasPrefix(path, "/api/v1/server-access-levels") {
+	if strings.HasPrefix(path, "/api/v1/server-authorizations") || strings.HasPrefix(path, "/api/v1/server-access-levels") || strings.HasPrefix(path, "/api/v1/server-group-levels") {
 		return true
 	}
 	// All zoho-imports endpoints (admin singleton + collection list + per-ID) are admin-only.

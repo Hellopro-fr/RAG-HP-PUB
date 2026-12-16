@@ -63,7 +63,7 @@ Removed from the gateway code: models `UserGroup`, `UserGroupMember`, `ServerPro
 | Method + path | Body | Success | Errors |
 |---|---|---|---|
 | GET `/api/v1/server-group-levels?server_id=` | — | 200 `{"groups":[{"id","name","member_count"}],"levels":[{"group_id","rank","level"}]}` | 400 no server_id, 502 directory unavailable |
-| PUT `/api/v1/server-group-levels` | `{"server_id","levels":[{"group_id","rank","level"}]}` replaces the whole list; `[]` removes it | 204 | 400 (missing `levels`, rank < 1, unknown level, duplicate group, server not Leexi), 404 server or group, 502 |
+| PUT `/api/v1/server-group-levels` | `{"server_id","levels":[{"group_id","rank","level"}]}` replaces the whole list; `[]` removes it | 204 | 400 (missing `levels`, rank < 1 or above 2147483647, unknown level, duplicate group, server not Leexi), 404 server or group, 502 |
 
 Each PUT logs one line: `[groups] <actor> set group levels of server <id>: <group_id>=<rank>/<level> ...`.
 Removed: `/api/v1/user-groups*` and `/api/v1/server-protected-groups`.
@@ -193,7 +193,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 3
 
 ### TODO 4 — Gateway: admin API for the order
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet high, reviewed 2026-12-16)
 Depends on: TODO 1, TODO 2
 Can run in parallel with: TODO 3, TODO 6
 Difficulty: D2 — one admin resource
@@ -205,7 +205,7 @@ Goal: the two endpoints of §5.
 Scope: in — handler, routes, `isAdminOnly`, wiring, tests / out — group and member management, UI.
 
 Where: new `internal/api/server_group_level_handlers.go` and test; `internal/api/handler.go`, `internal/api/server_handlers.go`, `internal/app/app.go`.
-Contract: §5 exactly. Error body `{"error":"<message>"}`. 503 when not wired. GET returns configured groups that no longer exist in `levels` only, so the UI can show them.
+Contract: §5 exactly. Error body `{"error":"<message>"}`. 503 when not wired. GET: `groups` is the whole directory and `levels` is every stored row. A configured group that no longer exists is therefore in `levels` but not in `groups`, so the UI can show it.
 Approach: copy the structure of `server_access_level_handlers.go`, including its Leexi check on the server.
 Config / env: none.
 

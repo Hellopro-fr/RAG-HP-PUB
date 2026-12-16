@@ -149,6 +149,23 @@ func TestGroupAccessWired(t *testing.T) {
 		}
 	})
 
+	// 503 here means SetServerGroupLevels was not called.
+	t.Run("admin API", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/server-group-levels?server_id="+serverID, nil)
+		ctx := context.WithValue(req.Context(), auth.ContextKeyUserEmail, "admin@example.com")
+		ctx = context.WithValue(ctx, auth.ContextKeyUserRole, auth.RoleAdmin)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET status %d: %s", rec.Code, rec.Body.String())
+		}
+		for _, want := range []string{`"id":"g-lead","name":"Lead","member_count":1`, `"group_id":"g-out","rank":3,"level":"deny"`} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("body %s lacks %s", rec.Body.String(), want)
+			}
+		}
+	})
+
 	t.Run("consent screen", func(t *testing.T) {
 		for email, want := range map[string]bool{"lead@example.com": true, "out@example.com": false} {
 			token, err := auth.SignJWT(secret, auth.Claims{Email: email, Exp: time.Now().Add(time.Hour).Unix()})

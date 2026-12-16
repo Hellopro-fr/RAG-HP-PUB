@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"mcp-gateway/internal/accountdir"
 	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/bddcatalog"
 	"mcp-gateway/internal/config"
@@ -119,6 +120,9 @@ type Handler struct {
 	serverAuthRepo *repository.ServerAuthorizationRepo
 	// accessLevelRepo backs the /api/v1/server-access-levels admin CRUD.
 	accessLevelRepo *repository.ServerAccessLevelRepo
+	// groupLevelRepo and groupDir back the /api/v1/server-group-levels admin API.
+	groupLevelRepo *repository.ServerGroupLevelRepo
+	groupDir       *accountdir.Client
 	// zohoImportRepo backs the /api/v1/zoho-imports/admin REST endpoints.
 	zohoImportRepo *repository.ZohoImportRepo
 	// hellodataLister fetches a hellodata backend's tools with an admin's
