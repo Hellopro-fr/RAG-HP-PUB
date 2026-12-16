@@ -394,7 +394,8 @@ func TestSearchProtected_FetchesCallWhenItemNamesNoPeople(t *testing.T) {
 	items := []string{
 		with(visible("no-users"), "participating_users", ""),
 		with(visible("no-speakers"), "speakers", ""),
-		with(visible("empty-speakers"), "speakers", `[]`),
+		with(visible("null-speakers"), "speakers", `null`),
+		with(visible("bad-speakers"), "speakers", `{}`),
 		with(visible("no-owner"), "owner", ""),
 		with(visible("boss-speaks"), "speakers", ""), // only the full call shows it
 		`{"uuid":"fails"}`,
@@ -403,18 +404,32 @@ func TestSearchProtected_FetchesCallWhenItemNamesNoPeople(t *testing.T) {
 	f := &fakeLeexi{
 		pages: map[int]string{1: listPage(items...)},
 		calls: map[string]string{
-			"no-users":       `{"data":` + visible("no-users") + `}`,
-			"no-speakers":    visible("no-speakers"),
-			"empty-speakers": `{"data":` + visible("empty-speakers") + `}`,
-			"no-owner":       `{"data":` + visible("no-owner") + `}`,
-			"boss-speaks":    `{"data":` + refusedCalls["speaker-unknown-staff"] + `}`,
+			"no-users":      `{"data":` + visible("no-users") + `}`,
+			"no-speakers":   visible("no-speakers"),
+			"null-speakers": `{"data":` + visible("null-speakers") + `}`,
+			"bad-speakers":  `{"data":` + visible("bad-speakers") + `}`,
+			"no-owner":      `{"data":` + visible("no-owner") + `}`,
+			"boss-speaks":   `{"data":` + refusedCalls["speaker-unknown-staff"] + `}`,
 		},
 	}
-	assertEqual(t, "calls", search(t, f, 1, 10).uuids, []string{"no-users", "no-speakers", "empty-speakers", "no-owner"})
+	assertEqual(t, "calls", search(t, f, 1, 10).uuids, []string{"no-users", "no-speakers", "null-speakers", "bad-speakers", "no-owner"})
 	assertEqual(t, "requests", f.hits, []string{
-		"/calls?items=10&page=1", "/calls/no-users", "/calls/no-speakers", "/calls/empty-speakers",
+		"/calls?items=10&page=1", "/calls/no-users", "/calls/no-speakers", "/calls/null-speakers", "/calls/bad-speakers",
 		"/calls/no-owner", "/calls/boss-speaks", "/calls/fails",
 	})
+}
+
+// Most real list items have "speakers": []. Fetching each of those calls
+// again used up Leexi's rate limit, and a failed fetch drops the call.
+func TestSearchProtected_EmptySpeakersNeedNoFetch(t *testing.T) {
+	f := &fakeLeexi{pages: map[int]string{1: listPage(
+		with(visible("visible"), "speakers", `[]`),
+		with(docCall("boss-and-me", boss, boss, me), "speakers", `[]`),
+		with(docCall("boss-owns", boss, other), "speakers", `[]`),
+		with(docCall("boss-listed", other, other, boss), "speakers", `[]`),
+	)}}
+	assertEqual(t, "calls", search(t, f, 1, 10).uuids, []string{"visible", "boss-and-me"})
+	assertEqual(t, "requests", f.hits, []string{"/calls?items=10&page=1"})
 }
 
 // An item whose people are all readable and include a protected user, but not
