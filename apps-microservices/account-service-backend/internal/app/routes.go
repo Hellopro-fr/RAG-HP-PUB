@@ -119,12 +119,10 @@ func registerRoutes(mux *http.ServeMux, d routeDeps) {
 	// Authenticated REST API.
 	mux.Handle("GET /api/v1/me", requireAuth(api.NewMeHandler(userInfoAdapter{repo: r.User})))
 
-	// Services CRUD: open to any authenticated user.
 	servicesDeps := api.AdminServiceDeps{Repo: r.OAuth2, Encrypt: cipher.Encrypt}
 	servicesDetailDeps := api.AdminServiceDetailDeps{Repo: r.OAuth2, Encrypt: cipher.Encrypt}
-	mux.Handle("/api/v1/admin/services", requireAuth(api.NewAdminServiceHandler(servicesDeps)))
-	mux.Handle("/api/v1/admin/services/{id}", requireAuth(api.NewAdminServiceDetailHandler(servicesDetailDeps)))
-	mux.Handle("/api/v1/admin/services/{id}/{op}", requireAuth(api.NewAdminServiceDetailHandler(servicesDetailDeps)))
+	registerServiceRoutes(mux, requireAuth, requireAdmin,
+		api.NewAdminServiceHandler(servicesDeps), api.NewAdminServiceDetailHandler(servicesDetailDeps))
 
 	// Admin-only user management + sessions + audit.
 	adminUserDeps := api.AdminUserDeps{
@@ -187,4 +185,13 @@ func insertAudit(r interface{ Insert(*db.AuditLog) error }, l *db.AuditLog) {
 	if err := r.Insert(l); err != nil {
 		log.Printf("[audit] failed to insert audit log: %v", err)
 	}
+}
+
+// registerServiceRoutes mounts the SSO app API. Any signed-in user can list, read
+// and create apps; only admins can change an existing one.
+func registerServiceRoutes(mux *http.ServeMux, requireAuth, requireAdmin func(http.Handler) http.Handler, list, detail http.Handler) {
+	mux.Handle("/api/v1/admin/services", requireAuth(list))
+	mux.Handle("GET /api/v1/admin/services/{id}", requireAuth(detail))
+	mux.Handle("/api/v1/admin/services/{id}", requireAdmin(detail))
+	mux.Handle("/api/v1/admin/services/{id}/{op}", requireAdmin(detail))
 }

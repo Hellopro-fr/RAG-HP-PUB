@@ -33,6 +33,14 @@ func (f *fakeServiceRepo) GetByID(id string) (*db.OAuth2Client, error) {
 	return nil, errNotFound
 }
 func (f *fakeServiceRepo) GetByClientID(string) (*db.OAuth2Client, error) { return nil, errNotFound }
+func (f *fakeServiceRepo) NameExists(name string) (bool, error) {
+	for _, c := range f.clients {
+		if c.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 func (f *fakeServiceRepo) Update(id string, fields map[string]interface{}) error {
 	for i := range f.clients {
 		if f.clients[i].ID == id {
@@ -91,5 +99,25 @@ func TestAdminServices_List(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if int(got["total"].(float64)) != 1 {
 		t.Errorf("total=%v", got["total"])
+	}
+}
+
+func TestAdminServices_CreateRefusesTakenName(t *testing.T) {
+	repo := &fakeServiceRepo{clients: []db.OAuth2Client{{ID: "id-0", Name: "mcp-gateway", IsActive: false}}}
+	h := NewAdminServiceHandler(AdminServiceDeps{
+		Repo:    repo,
+		Encrypt: func(p []byte) ([]byte, error) { return p, nil },
+	})
+	for name, want := range map[string]int{"mcp-gateway": http.StatusConflict, "other": http.StatusCreated} {
+		repo.created = nil
+		body, _ := json.Marshal(map[string]interface{}{"name": name, "redirect_uris": []string{"https://app.example.com/cb"}})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/services", bytes.NewReader(body)))
+		if w.Code != want {
+			t.Errorf("%s: status = %d, want %d: %s", name, w.Code, want, w.Body.String())
+		}
+		if saved := repo.created != nil; saved != (want == http.StatusCreated) {
+			t.Errorf("%s: saved = %t", name, saved)
+		}
 	}
 }

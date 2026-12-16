@@ -17,10 +17,10 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { requiresAuth: false, title: 'Connexion' } },
     { path: '/me', name: 'me', component: () => import('@/views/MeView.vue'), meta: { requiresAuth: true, title: 'Profil' } },
-    // Services + parameters: open to any authenticated user (full access)
+    // Services + parameters: open to any authenticated user, except editing a service (admin-only)
     { path: '/admin/services', name: 'services', component: () => import('@/views/AdminServicesView.vue'), meta: { requiresAuth: true, title: 'Services' } },
     { path: '/admin/services/new', name: 'service-create', component: () => import('@/views/ServiceFormView.vue'), meta: { requiresAuth: true, title: 'Nouveau service' } },
-    { path: '/admin/services/:id/edit', name: 'service-edit', component: () => import('@/views/ServiceFormView.vue'), meta: { requiresAuth: true, title: 'Modifier service' } },
+    { path: '/admin/services/:id/edit', name: 'service-edit', component: () => import('@/views/ServiceFormView.vue'), meta: { requiresAuth: true, minRole: 'admin', title: 'Modifier service' } },
     { path: '/admin/api',          name: 'api-list',   component: () => import('@/views/ApiCatalogListView.vue'),   meta: { requiresAuth: true, title: 'API' } },
     { path: '/admin/api/new',      name: 'api-create', component: () => import('@/views/ApiCatalogFormView.vue'),   meta: { requiresAuth: true, title: 'Nouvelle API' } },
     { path: '/admin/api/:id',      name: 'api-detail', component: () => import('@/views/ApiCatalogDetailView.vue'), meta: { requiresAuth: true, title: 'Détail API' } },

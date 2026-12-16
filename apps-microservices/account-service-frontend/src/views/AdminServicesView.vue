@@ -4,10 +4,12 @@ import { useRouter } from 'vue-router'
 import type { ColumnDef } from '@tanstack/vue-table'
 import { Pencil } from 'lucide-vue-next'
 import * as servicesApi from '@/api/services'
+import { useAuthStore } from '@/stores/auth'
 import type { OAuth2Client } from '@/types/oauth2'
 import DataTable from '@/components/common/DataTable.vue'
 
 const router = useRouter()
+const auth = useAuthStore()
 const items = ref<OAuth2Client[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -67,6 +69,7 @@ const columns: ColumnDef<OAuth2Client, any>[] = [
     header: '',
     enableSorting: false,
     cell: (info) =>
+      auth.isAdmin &&
       h(
         'div',
         { class: 'flex justify-end' },
