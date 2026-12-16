@@ -21,7 +21,7 @@ Shipped 2026-12-16 · project RAG-HP-PUB · level D3
   - Nobody can add or remove themselves from a group. Any gateway admin can still change the order; it is logged.
   - If account-service is down, the gateway uses its last copy of the groups until it is 10 minutes old. Without such a copy (for example after a gateway restart), all Leexi calls are refused. Access returns by itself, up to 10 seconds after account-service is back.
   - If a ranked group is deleted in account-service, all Leexi calls are refused within a minute. Remove its row in "Accès", save and confirm.
-  - Changes of group members may leave no trace: the shared audit table refuses the entries (see Left / watch).
+  - Changes of group members left no trace before the audit log fix (B1, see Left / watch).
   - An older token without a Leexi filter keeps reading every call except those of higher groups, until it is edited.
 
 ## For Claude
@@ -45,6 +45,6 @@ Shipped 2026-12-16 · project RAG-HP-PUB · level D3
   2. If Leexi fails while one call of a search is checked (no readable participants or `speakers`), that call is left out with only a server log.
   3. F2 search asks Leexi only for calls where the user is a listed participant, so a call they own without being listed may be missing from it.
   4. After a Leexi server is enabled again, its URL or auth header changes, "Découvrir" is used, or a health check recovers it, it is registered for an instant without its tool prefix, so a call in that instant gets no Leexi header.
-  5. `audit_logs` is shared by account-service and the gateway, and each blocks the other's inserts (Error 1364, seen locally; production not checked). Use the `[groups]` log line of the gateway for the order; membership changes have no equivalent.
+  5. `audit_logs` was shared by account-service and the gateway, and each blocked the other's inserts (Error 1364, confirmed in production: no entry since 2026-05-04). Fixed by B1: account-service now writes to `account_audit_logs`, membership changes included. Entries from before the B1 deployment cannot be recovered.
   6. mcp-leexi-service has no authentication on `/mcp` and `/sse`: without the gateway's headers it returns every call. Production uses Cloud Run with internal ingress. The old VM copy publishes port 8589 in `docker-compose.yml`: keep it stopped, and check that the Leexi server row and `LEEXI_INTERNAL_URL` point to Cloud Run before the order is set.
   7. Specs: `docs/superpowers/specs/2026-12-15-leexi-account-groups-design.md`, and `2026-12-14-leexi-protected-group-design.md` for the headers and the call rule.

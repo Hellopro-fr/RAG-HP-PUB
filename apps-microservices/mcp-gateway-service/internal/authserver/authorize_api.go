@@ -247,6 +247,7 @@ func (s *AuthServer) handleAuthorizeLogin(w http.ResponseWriter, r *http.Request
 	}, s.secureCookie)
 
 	log.Printf("[authserver-api] user %s logged in for OAuth2 authorize", authResp.Email)
+	auth.WithUserEmail(r.Context(), authResp.Email) // names the author of the audit entry
 
 	// Generate CSRF token
 	csrfToken, _ := generateCSRFToken()
@@ -319,6 +320,8 @@ func (s *AuthServer) handleAuthorizeConsent(w http.ResponseWriter, r *http.Reque
 	if userEmail == "" {
 		// No session — use anonymous consent (OAuth2 flow doesn't require admin login)
 		userEmail = "anonymous@" + req.ClientID
+	} else {
+		auth.WithUserEmail(r.Context(), userEmail) // names the author of the audit entry
 	}
 
 	// Build scope

@@ -33,7 +33,7 @@ func TestConnectAndMigrate(t *testing.T) {
 	if err := AutoMigrate(gormDB); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
-	for _, name := range []string{"users", "oauth2_clients", "oauth2_authorization_codes", "oauth2_refresh_tokens", "logout_events", "audit_logs"} {
+	for _, name := range []string{"users", "oauth2_clients", "oauth2_authorization_codes", "oauth2_refresh_tokens", "logout_events", "account_audit_logs"} {
 		if !gormDB.Migrator().HasTable(name) {
 			t.Errorf("table %s missing after migrate", name)
 		}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log"
 	"net/http"
 	"time"
 
@@ -143,7 +144,7 @@ func registerRoutes(mux *http.ServeMux, d routeDeps) {
 	var groupAudit api.GroupAuditFn
 	if r.Audit != nil {
 		groupAudit = func(actor, action, target string) {
-			_ = r.Audit.Insert(&db.AuditLog{Event: action, ActorEmail: actor, TargetEmail: target})
+			insertAudit(r.Audit, &db.AuditLog{Event: action, ActorEmail: actor, TargetEmail: target})
 		}
 	}
 	groups := api.NewAdminGroupHandlers(api.AdminGroupDeps{Repo: r.Group, Audit: groupAudit})
@@ -176,4 +177,14 @@ func registerRoutes(mux *http.ServeMux, d routeDeps) {
 	// Health + Prometheus metrics.
 	mux.Handle("GET /health", health.NewHandler(d.version, d.dbPing))
 	mux.Handle("GET /metrics", metrics.Handler())
+}
+
+// insertAudit stores an audit entry. A failed insert is logged, never returned:
+// the admin action already succeeded. The error is not silent anymore, because
+// a swallowed error hid a broken audit table from 2026-05-04 on. No email in
+// the log line.
+func insertAudit(r interface{ Insert(*db.AuditLog) error }, l *db.AuditLog) {
+	if err := r.Insert(l); err != nil {
+		log.Printf("[audit] failed to insert audit log: %v", err)
+	}
 }

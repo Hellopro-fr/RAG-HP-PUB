@@ -2,9 +2,12 @@ package auth
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"mcp-gateway/internal/db"
@@ -97,12 +100,13 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 			tee := io.TeeReader(r.Body, &cappedWriter{w: &auditBuf, max: auditMaxBodyBytes})
 			r.Body = teeReadCloser{Reader: tee, Closer: r.Body}
 		} else if isAPIWrite && isMultipart {
-			requestBody = "[multipart upload: " + ct + "]"
+			requestBody = "[multipart upload]"
 		}
 
 		// Capture response.
 		rc := &responseCapture{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rc, r)
+		var actor string // set by WithUserEmail when the user is signed in
+		next.ServeHTTP(rc, r.WithContext(context.WithValue(r.Context(), contextKeyAuditActor, &actor)))
 
 		if isAPIWrite && !isMultipart && auditBuf.Len() > 0 {
 			requestBody = sanitizeBody(auditBuf.String())
@@ -116,18 +120,18 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 		action, resourceType, resourceID := classifyRequest(method, path)
 
 		entry := &db.AuditLog{
-			UserEmail:      UserEmailFromContext(r.Context()),
-			Action:         action,
-			ResourceType:   resourceType,
-			ResourceID:     resourceID,
-			RequestMethod:  method,
-			RequestPath:    path,
+			UserEmail:      fitColumn(actor, 255),
+			Action:         fitColumn(action, 50),
+			ResourceType:   fitColumn(resourceType, 50),
+			ResourceID:     fitColumn(resourceID, 255),
+			RequestMethod:  fitColumn(method, 10),
+			RequestPath:    fitColumn(path, 500),
 			RequestBody:    requestBody,
 			ResponseStatus: rc.status,
-			IPAddress:      extractIP(r),
+			IPAddress:      fitColumn(extractIP(r), 45),
 		}
 		if rc.status >= 400 {
-			entry.ResponseBody = rc.body.String()
+			entry.ResponseBody = sanitizeBody(rc.body.String())
 		}
 
 		select {
@@ -138,29 +142,75 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 	})
 }
 
-// sanitizeBody redacts common sensitive field values in a JSON body string.
+// fitColumn cuts s to the size of its varchar column in db.AuditLog, and
+// replaces invalid UTF-8. MySQL would refuse the whole entry otherwise.
+func fitColumn(s string, size int) string {
+	r := []rune(s)
+	return string(r[:min(len(r), size)])
+}
+
+// bodyNotRecorded replaces a body that cannot be checked for secrets.
+const bodyNotRecorded = "[body not recorded: not valid JSON or over 10 KB]"
+
+// A key is sensitive when its normalized form contains one of
+// sensitiveKeyParts, or ends with one of sensitiveKeySuffixes (maps and lists
+// that often carry secrets under free-form names, such as mcp_env).
+var (
+	keyNormalizer        = strings.NewReplacer("-", "", "_", "")
+	sensitiveKeyParts    = []string{"password", "secret", "token", "authorization", "apikey", "credential", "cookie", "privatekey"}
+	sensitiveKeySuffixes = []string{"headers", "env", "args"}
+)
+
+// sanitizeBody hides the value of every sensitive key of a JSON body.
+// Known limit: a secret inside the value of another key, such as a token in
+// a "url", is not detected.
 func sanitizeBody(body string) string {
-	sensitive := []string{"password", "secret", "token", "client_secret", "authorization", "auth_headers"}
-	for _, key := range sensitive {
-		// Simple approach: redact value after "key": "..."
-		for _, quote := range []string{`"` + key + `":`, `"` + key + `" :`} {
-			if idx := strings.Index(strings.ToLower(body), strings.ToLower(quote)); idx != -1 {
-				start := idx + len(quote)
-				// Skip whitespace
-				for start < len(body) && (body[start] == ' ' || body[start] == '\t') {
-					start++
-				}
-				if start < len(body) && body[start] == '"' {
-					// Find closing quote
-					end := strings.Index(body[start+1:], `"`)
-					if end != -1 {
-						body = body[:start+1] + "***" + body[start+1+end:]
-					}
-				}
+	if body == "" {
+		return ""
+	}
+	// json.Valid also refuses data after the first value, which Decode ignores.
+	if len(body) > auditMaxBodyBytes || !json.Valid([]byte(body)) {
+		return bodyNotRecorded
+	}
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.UseNumber() // float64 would change large numbers
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return bodyNotRecorded
+	}
+	redact(v)
+
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false) // keep "&" readable in URLs
+	if err := enc.Encode(v); err != nil {
+		return bodyNotRecorded
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// redact replaces, in place and at any depth, the values of sensitive keys.
+func redact(v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		for key, value := range v {
+			if isSensitiveKey(key) {
+				v[key] = "***"
+			} else {
+				redact(value)
 			}
 		}
+	case []any:
+		for _, item := range v {
+			redact(item)
+		}
 	}
-	return body
+}
+
+func isSensitiveKey(key string) bool {
+	key = keyNormalizer.Replace(strings.ToLower(key))
+	return slices.ContainsFunc(sensitiveKeyParts, func(part string) bool { return strings.Contains(key, part) }) ||
+		slices.ContainsFunc(sensitiveKeySuffixes, func(suffix string) bool { return strings.HasSuffix(key, suffix) })
 }
 
 // classifyRequest maps a method + path to (action, resourceType, resourceID).

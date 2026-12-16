@@ -79,7 +79,7 @@ func Build(cfg *config.Configuration, version string) (*App, error) {
 	}
 	if repos.Audit != nil {
 		catAudit = func(ctx context.Context, actor, action, target string) {
-			_ = repos.Audit.Insert(&db.AuditLog{
+			insertAudit(repos.Audit, &db.AuditLog{
 				Event:       action,
 				ActorEmail:  actor,
 				TargetEmail: target,
