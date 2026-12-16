@@ -25,7 +25,7 @@ It stayed unseen because account-service discards the insert error (`internal/ap
 4. One entry per MCP request is kept, as today. Nothing deletes old entries: measure the table one week after the deployment.
 
 ## 4. Out of scope
-Deletion of old entries, changes to the audit pages, the tool name in MCP entries, recovery of lost entries, a second database.
+Deletion of old entries, changes to the audit pages, the tool name and the author in MCP entries, recovery of lost entries, a second database.
 
 ## 5. Deployment and rollback
 1. account-service-backend first. It creates `account_audit_logs` and no longer touches `audit_logs`.
@@ -110,7 +110,7 @@ Estimate: S — uncertainty: low
 
 Context: the audit middleware stores the body of each admin write, up to 10 KB. `sanitizeBody` searches text: it hides only the first match of a fixed list of keys, and only when the value is a string.
 Goal: no value under a sensitive key reaches the table.
-Scope: in — `sanitizeBody`, and since 2026-12-16 (review findings, approved by the owner) the stored error responses and the length of stored values / out — what is audited, the audit page.
+Scope: in — `sanitizeBody`, and since 2026-12-16 (review findings, approved by the owner) the stored error responses the length of stored values, and the author (`user_email`, always empty before: audit wraps the sign-in middleware, so `auth.WithUserEmail` passes the email back) / out — what is audited, the audit page.
 
 Where (under `apps-microservices/mcp-gateway-service/internal/auth`): `audit.go`, `audit_test.go`.
 Contract: `sanitizeBody(body string) string`
