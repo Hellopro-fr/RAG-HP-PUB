@@ -87,6 +87,10 @@ type AuditLog struct {
 	CreatedAt   time.Time `gorm:"index:idx_audit_event,priority:2;index:idx_audit_actor,priority:2"`
 }
 
+// TableName: mcp-gateway-service owns `audit_logs` in the same database, with
+// other required columns. Sharing the name made every insert fail (Error 1364).
+func (AuditLog) TableName() string { return "account_audit_logs" }
+
 // Group is a named set of users (a team). Apps that delegate login to the
 // account-service (agent task board, …) read groups through
 // GET /internal/directory and attach their own permissions to them.
