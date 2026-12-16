@@ -184,9 +184,12 @@ ni `process_status_ia`.
   `qc.caracterisation_batch_bo.start`, message `{"id_categorie", "source": "bo", "is_reset"}`.
   `is_reset` est ignoré (aucun reset).
 - **Préparation** (`CaracterisationProduitBatch._preparer`, lectures seules) :
-  `category/info/get`, `utils.get_prompt("100")`, `_charger_jeu`, puis
-  `caracterisation/produits_bo/get` avec `"test": 1` (le BO renvoie 5 produits à la plus
-  longue description + 5 au hasard parmi les déjà caractérisés). Aucun appel `process/*`.
+  `category/info/get`, `utils.get_prompt("100")`, `_charger_jeu(test=True)` (le BO ne
+  renvoie que la première moitié du jeu final, arrondie au-dessus ; le post-traitement des
+  résultats recharge la même moitié), puis `caracterisation/produits_bo/get` avec
+  `"test": 1` (pour les 20 catégories du test du 14/12, le BO renvoie leurs 10 produits
+  figés ; sinon 5 produits à la plus longue description + 5 au hasard parmi les déjà
+  caractérisés). Aucun appel `process/*`.
 - **Requête par produit** : le prompt de DeepSeek (`_construire_prompt`), sans message système
   ni `temperature` ; `output_config.effort`, réflexion adaptative par défaut ;
   `custom_id = c{id_categorie}_p{id_produit}`.
