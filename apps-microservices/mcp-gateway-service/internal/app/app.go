@@ -24,6 +24,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"mcp-gateway/internal/accountdir"
 	"mcp-gateway/internal/api"
 	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/authserver"
@@ -401,12 +402,19 @@ func registerRESTAndOAuthServer(
 	apiHandler.SetServerAuthorizationRepo(serverAuthRepo)
 	gw.SetServerAuthorizer(serverAuthRepo)
 	log.Println("[main] server_authorizations wired into Gateway for full-access bypass")
-	gw.SetAccessLevels(repository.NewServerAccessLevelRepo(dbs.database))
-	apiHandler.SetServerAccessLevelRepo(repository.NewServerAccessLevelRepo(dbs.database))
-	log.Println("[main] server_access_levels wired into Gateway for the Leexi level header")
-	userGroupRepo := repository.NewUserGroupRepo(dbs.database)
-	apiHandler.SetUserGroupRepo(userGroupRepo)
-	gw.SetUserGroups(userGroupRepo)
+	// The admin handlers edit the individual rows; every reader of a level gets
+	// the group rule. Without one of the three Set*(groupAccess) calls that rule
+	// is off there with no error: TestGroupAccessWired covers them. A missing
+	// SetServerGroupLevels answers 503: its "admin API" subtest covers it.
+	accessLevelRepo := repository.NewServerAccessLevelRepo(dbs.database)
+	apiHandler.SetServerAccessLevelRepo(accessLevelRepo)
+	groupLevelRepo := repository.NewServerGroupLevelRepo(dbs.database)
+	accountDir := accountdir.New(cfg.AccountInternalURL, cfg.AccountInternalToken)
+	groupAccess := gateway.NewGroupAccess(accessLevelRepo, groupLevelRepo, accountDir)
+	apiHandler.SetServerGroupLevels(groupLevelRepo, accountDir) // same directory cache as the rule
+	gw.SetAccessLevels(groupAccess)
+	gw.SetGroupAccess(groupAccess)
+	log.Println("[main] access levels wired into Gateway (server_access_levels, then account-service groups)")
 
 	// Service-level gate on Neo4j template instances: only gateway admins and
 	// holders of a server_authorizations grant on the instance may see or call
@@ -461,7 +469,7 @@ func registerRESTAndOAuthServer(
 	})
 	authSrv.SetServerAccess(neo4jAccess)
 	authSrv.SetGrantChecker(serverAuthRepo)
-	authSrv.SetAccessLevels(repository.NewServerAccessLevelRepo(dbs.database))
+	authSrv.SetAccessLevels(groupAccess)
 	authSrv.Register(mux)
 	authSrv.RegisterAPI(mux)
 	log.Println("[main] OAuth2 Authorization Server mounted at /authorize, /token, /register, /.well-known/")

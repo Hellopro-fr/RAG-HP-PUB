@@ -31,8 +31,8 @@ func (s *AuthServer) SetGrantChecker(g gateway.GrantChecker) {
 	s.grants = g
 }
 
-// SetAccessLevels wires the server_access_levels lookup used by the consent
-// screens: a row wins over role, grant and min_role (spec 4.3). nil (the
+// SetAccessLevels wires the access level lookup used by the consent screens: an
+// individual level, else a group level, wins over role, grant and min_role. nil (the
 // default) keeps the role-or-grant gate.
 func (s *AuthServer) SetAccessLevels(l gateway.AccessLevelLookup) {
 	s.levels = l

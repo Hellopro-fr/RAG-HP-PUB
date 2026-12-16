@@ -75,7 +75,7 @@ const (
 // import; both sides MUST stay in sync.
 const LeexiAllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 
-// Protected-group headers, read by mcp-leexi-service (internal/transport/scope.go):
+// Headers that hide the calls of higher groups, read by mcp-leexi-service (internal/transport/scope.go):
 // calls a protected user is part of are hidden unless the requester is part of
 // them too. Both sides MUST stay in sync.
 const (
@@ -153,12 +153,12 @@ type ScopedGateway struct {
 	// that are neither gateway admins nor holders of a server_authorizations
 	// grant on that instance. nil allows everything.
 	neo4jAccess *Neo4jAccess
-	// accessLevels (optional) holds per-user server_access_levels rows read
-	// by EffectiveLeexiLevel. nil = no row for anybody.
+	// accessLevels (optional) gives the access level of a person on a server,
+	// read by minRoleAllows and EffectiveLeexiLevel. nil = no level for anybody.
 	accessLevels AccessLevelLookup
-	// userGroups (optional) gives the protected group of a Leexi server, read
-	// by injectLeexiProtection. nil = no protected group.
-	userGroups ProtectedGroupLookup
+	// groupAccess (optional) gives the people of higher groups, read by
+	// injectLeexiProtection. nil = no call is hidden.
+	groupAccess *GroupAccess
 }
 
 // NewScopedGateway creates a handler that only exposes tools/resources/prompts
@@ -181,7 +181,7 @@ func NewScopedGateway(gw *Gateway, allowedServerIDs map[string]bool, allowedTool
 		zohoCatalog:   gw.zohoCatalog,
 		neo4jAccess:   gw.neo4jAccess,
 		accessLevels:  gw.accessLevels,
-		userGroups:    gw.userGroups,
+		groupAccess:   gw.groupAccess,
 	}
 }
 
@@ -388,10 +388,10 @@ func (sg *ScopedGateway) gatedOutIDs(ctx context.Context) map[string]bool {
 	return out
 }
 
-// minRoleAllows applies b's min_role gate to the caller behind ctx: a
-// server_access_levels row decides first (spec 4.3); otherwise the caller's
+// minRoleAllows applies b's min_role gate to the caller behind ctx: their
+// individual level, else group level, decides first; otherwise the caller's
 // role reaches min_role, OR the caller holds a server_authorizations grant on
-// b. The row and grant arms need an end-user email, so scope tokens and
+// b. The level and grant arms need an end-user email, so scope tokens and
 // client_credentials stay gated exactly as before.
 func (sg *ScopedGateway) minRoleAllows(ctx context.Context, b *BackendServer) bool {
 	email, _ := scopetoken.EndUserEmailFromContext(ctx)

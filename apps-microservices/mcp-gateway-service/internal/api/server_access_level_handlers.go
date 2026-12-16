@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 
@@ -13,6 +14,10 @@ import (
 const (
 	errOwnAccessLevel = "you cannot change your own access level"
 	errNonASCIIEmail  = "email must be printable ASCII"
+	// errCallerIdentity fails closed: MySQL folds "josé@x.fr" onto "jose@x.fr", but
+	// EqualFold does not, so a caller email outside printable ASCII cannot be
+	// compared safely.
+	errCallerIdentity = "caller identity cannot be verified"
 )
 
 // isPrintableASCII guards the own-email check: MySQL's default utf8mb4
@@ -26,6 +31,12 @@ func isPrintableASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// writeInternalErr keeps driver text off the wire: log it, answer generically.
+func writeInternalErr(w http.ResponseWriter, err error) {
+	log.Printf("[groups] internal error: %v", err)
+	writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "internal error"})
 }
 
 // SetServerAccessLevelRepo wires the per-user access level repo used by the
@@ -89,7 +100,7 @@ func (h *Handler) handleSetServerAccessLevel(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	caller := auth.UserEmailFromContext(r.Context())
-	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+	if caller == "" || !isPrintableASCII(caller) { // see errCallerIdentity
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
 		return
 	}
@@ -140,7 +151,7 @@ func (h *Handler) handleDeleteServerAccessLevel(w http.ResponseWriter, r *http.R
 		return
 	}
 	caller := auth.UserEmailFromContext(r.Context())
-	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+	if caller == "" || !isPrintableASCII(caller) { // see errCallerIdentity
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
 		return
 	}

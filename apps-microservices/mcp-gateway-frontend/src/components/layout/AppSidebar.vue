@@ -295,11 +295,6 @@ const menuGroups = computed<MenuGroup[]>(() => {
       name: 'Serveur Autorisation',
       path: '/server-authorizations',
     })
-    securiteItems.push({
-      icon: 'pi pi-users',
-      name: 'Groupes',
-      path: '/admin/groups',
-    })
   }
   groups.push({
     title: 'Securite',

@@ -63,7 +63,7 @@ func (h *Handler) handleCreateServerAuthorization(w http.ResponseWriter, r *http
 		return
 	}
 	caller := auth.UserEmailFromContext(r.Context())
-	if caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+	if caller == "" || !isPrintableASCII(caller) { // see errCallerIdentity
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
 		return
 	}
@@ -108,7 +108,7 @@ func (h *Handler) handleDeleteServerAuthorization(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: "expected /server-authorizations/{server_id}/{email}"})
 		return
 	}
-	if caller := auth.UserEmailFromContext(r.Context()); caller == "" || !isPrintableASCII(caller) { // see checkMemberEmail
+	if caller := auth.UserEmailFromContext(r.Context()); caller == "" || !isPrintableASCII(caller) { // see errCallerIdentity
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: errCallerIdentity})
 		return
 	}

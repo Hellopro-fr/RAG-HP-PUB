@@ -138,12 +138,11 @@ func (r *ServerRepo) AccessKeysByID(id string) (templateSlug, toolPrefix string,
 	return rows[0].TemplateSlug, rows[0].ToolPrefix, nil
 }
 
-// Delete removes a server and all its associations (CASCADE). Its protected-group
-// row has no foreign key, so it is removed here: left behind, it would block the
-// group's delete for ever.
+// Delete removes a server and all its associations (CASCADE). Its group levels
+// have no foreign key, so they are removed here.
 func (r *ServerRepo) Delete(id string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Delete(&db.ServerProtectedGroup{}, "server_id = ?", id).Error; err != nil {
+		if err := tx.Delete(&db.ServerGroupLevel{}, "server_id = ?", id).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&db.MCPServer{}, "id = ?", id).Error
