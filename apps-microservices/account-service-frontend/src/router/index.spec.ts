@@ -8,9 +8,10 @@ describe('router', () => {
     expect(route?.meta.requiresAuth).toBe(false)
   })
 
-  it('has /admin/services with admin minRole', () => {
-    const route = router.getRoutes().find((r) => r.path === '/admin/services')
-    expect(route).toBeDefined()
-    expect(route?.meta.minRole).toBe('admin')
+  it('lets only admins edit a service', () => {
+    const minRole = (path: string) => router.getRoutes().find((r) => r.path === path)?.meta.minRole
+    expect(minRole('/admin/services/:id/edit')).toBe('admin')
+    expect(minRole('/admin/services')).toBeUndefined()
+    expect(minRole('/admin/services/new')).toBeUndefined()
   })
 })
