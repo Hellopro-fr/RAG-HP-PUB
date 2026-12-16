@@ -10,13 +10,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
-	"mcp-gateway/internal/auth"
 	"mcp-gateway/internal/db"
 	"mcp-gateway/internal/repository"
 )
@@ -105,15 +103,6 @@ func sessionCookies(t *testing.T, s *AuthServer, email string) []*http.Cookie {
 	return rec.Result().Cookies()
 }
 
-func bearerFor(t *testing.T, email string) string {
-	t.Helper()
-	tok, err := auth.SignJWT(gateJWTSecret, auth.Claims{Email: email, Exp: time.Now().Add(time.Hour).Unix(), Iat: time.Now().Unix()})
-	if err != nil {
-		t.Fatalf("sign jwt: %v", err)
-	}
-	return "Bearer " + tok
-}
-
 func authorizeQuery(clientID, redirectURI string) url.Values {
 	q := url.Values{}
 	q.Set("response_type", "code")
@@ -186,7 +175,9 @@ func TestConsentJSON_HidesNeo4jInstanceFromNonGrantedViewer(t *testing.T) {
 			q.Set("client_id", clientID)
 			q.Set("redirect_uri", redirectURI)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/oauth2/authorize/info?"+q.Encode(), nil)
-			req.Header.Set("Authorization", bearerFor(t, tc.email))
+			for _, c := range sessionCookies(t, s, tc.email) {
+				req.AddCookie(c)
+			}
 			rec := httptest.NewRecorder()
 			s.handleAuthorizeInfo(rec, req)
 			if rec.Code != http.StatusOK {
@@ -278,7 +269,9 @@ func TestConsentJSONPost_DropsHiddenServerAndTools(t *testing.T) {
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth2/authorize/consent", bytes.NewReader(body))
 			if tc.auth != "" {
-				req.Header.Set("Authorization", bearerFor(t, tc.auth))
+				for _, c := range sessionCookies(t, s, tc.auth) {
+					req.AddCookie(c)
+				}
 			}
 			rec := httptest.NewRecorder()
 			s.handleAuthorizeConsent(rec, req)
@@ -307,7 +300,9 @@ func TestConsentJSONPost_GranteeKeepsNeo4jInstance(t *testing.T) {
 		ServerIDs:           []string{"srv-neo4j", "srv-plain"},
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/oauth2/authorize/consent", bytes.NewReader(body))
-	req.Header.Set("Authorization", bearerFor(t, "alice@hp.fr"))
+	for _, c := range sessionCookies(t, s, "alice@hp.fr") {
+		req.AddCookie(c)
+	}
 	rec := httptest.NewRecorder()
 	s.handleAuthorizeConsent(rec, req)
 	if rec.Code != http.StatusOK {

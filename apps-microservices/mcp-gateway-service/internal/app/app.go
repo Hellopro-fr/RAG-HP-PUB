@@ -526,6 +526,7 @@ func mountMCPTransports(
 	mux.Handle("/message", combinedMW(mcpMux))
 	mux.Handle("/mcp", combinedMW(mcpMux))
 	mux.Handle("/mcp/", combinedMW(mcpMux))
+	mux.Handle("/health", mcpMux)
 	log.Println("[main] streamable HTTP mounted at /mcp (OAuth2 + scope token auth)")
 }
 

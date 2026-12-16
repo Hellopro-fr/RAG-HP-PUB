@@ -194,6 +194,8 @@ Catalog routes return **503** when `BDD_CATALOG_BASE_URL` / `BDD_CATALOG_TOKEN` 
    - Otherwise → validated as an OAuth2 access token (JWT, HS256). Rejection emits `WWW-Authenticate: Bearer error="invalid_token"`.
 3. Neither present → 401 + `WWW-Authenticate: Bearer resource_metadata="…"`.
 
+**Login tokens** (admin API in legacy mode, the token inside the `mcp_session` cookie) go through `auth.ValidateJWT`, not this path. A login token must have an `exp`, and an MCP client access token (`token_type: oauth2_access`) is not a login. The OAuth2 consent API identifies the user by the session cookie only.
+
 Scope-token accepts and rejects log a `source=x-mcp-scope-token|bearer` tag; Slack `UnauthorizedEvent` reasons carry the same tag.
 
 ### Template Catalog (`/api/v1/`)

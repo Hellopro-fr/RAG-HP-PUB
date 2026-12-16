@@ -129,17 +129,6 @@ func (s *AuthServer) handleAuthorizeInfo(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Also check Authorization header (Vue frontend sends Bearer token)
-	if !hasSession {
-		if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
-			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if claims, err := auth.ValidateJWT(token, s.jwtSecret, ""); err == nil {
-				hasSession = true
-				userEmail = claims.Email
-			}
-		}
-	}
-
 	// Check consent
 	if hasSession && userEmail != "" {
 		existing, err := s.consentRepo.FindByClientAndUser(client.ID, userEmail)
@@ -301,20 +290,13 @@ func (s *AuthServer) handleAuthorizeConsent(w http.ResponseWriter, r *http.Reque
 	// Protection against CSRF attacks is provided by the OAuth2 state parameter
 	// and PKCE code_challenge, which are verified during token exchange.
 
-	// Get user from session, Authorization header, or fall back to anonymous
+	// Get user from session, or fall back to anonymous. Only the session cookie
+	// identifies the user here.
 	var userEmail string
 	session, err := auth.GetSession(r, s.jwtSecret)
 	if err == nil {
 		if _, err := auth.ValidateJWT(session.Token, s.jwtSecret, ""); err == nil {
 			userEmail = session.Email
-		}
-	}
-	if userEmail == "" {
-		if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
-			token := strings.TrimPrefix(authHeader, "Bearer ")
-			if claims, err := auth.ValidateJWT(token, s.jwtSecret, ""); err == nil {
-				userEmail = claims.Email
-			}
 		}
 	}
 	if userEmail == "" {
