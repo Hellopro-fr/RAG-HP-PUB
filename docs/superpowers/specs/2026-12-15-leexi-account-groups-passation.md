@@ -5,7 +5,7 @@ Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, sa
 
 ## 1. Where it stands
 
-**Do not deploy this branch yet.** TODO 5 is missing: the frontend still calls removed routes.
+All TODOs are done. Left: the review of the whole branch, a local run in a browser, then the PR to `features/poc`.
 
 | TODO | State |
 |---|---|
@@ -13,9 +13,9 @@ Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, sa
 | 2. Cached client of the account-service directory | Done, reviewed (`721c8ffd9`) |
 | 3. The group rule | Done, reviewed (`41b582d8c`) |
 | 4. Admin API for the order | Done, reviewed |
-| 5. Frontend: order in the "Accès" window | Not started, depends on 4 |
+| 5. Frontend: order in the "Accès" window | Done, reviewed |
 | 6. account-service: nobody changes their own membership | Done, reviewed (`15103b9db`) |
-| 7. Docs | Not started, last |
+| 7. Docs | Done |
 
 ## 2. Why this work exists
 
@@ -37,8 +37,7 @@ Do not reopen them. Details: spec §2 and §3.
 ## 4. Next steps
 
 1. TODO 3 was reviewed on 2026-12-16: PASS, no sabotage left, 30 of 30 mutants caught by the tests. Its commit keeps `wip` and `NOT REVIEWED` in its message because it was already pushed.
-2. TODO 4, then TODO 5, then TODO 7. Each TODO in the spec is self-contained.
-3. Review the whole branch, then open the PR to `features/poc`.
+2. Review the whole branch and run it locally, then open the PR to `features/poc`.
 
 Checks of TODO 3, from `apps-microservices/mcp-gateway-service`:
 

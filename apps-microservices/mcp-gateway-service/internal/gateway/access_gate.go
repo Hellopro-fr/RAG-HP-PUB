@@ -82,9 +82,9 @@ type GrantChecker interface {
 	IsAuthorized(serverID, email string) bool
 }
 
-// levelDecides applies email's server_access_levels row on serverID, which
-// wins over role, grant and min_role (spec 4.3). decided=false (no lookup
-// wired, no email, no row) leaves the decision to the caller's usual rule.
+// levelDecides applies email's level on serverID (individual row, else their
+// group's level), which wins over role, grant and min_role. decided=false (no
+// lookup wired, no email, no level) leaves the decision to the caller's usual rule.
 // A lookup error or an unknown level denies.
 func levelDecides(levels AccessLevelLookup, serverID, email string) (allowed, decided bool) {
 	if levels == nil || email == "" {
@@ -102,7 +102,7 @@ func levelDecides(levels AccessLevelLookup, serverID, email string) (allowed, de
 }
 
 // GateOrGrantAllowsEmail is GateAllowsEmail widened by a grant on serverID,
-// after a server_access_levels row, which wins both ways (see levelDecides).
+// after an individual or group level, which wins both ways (see levelDecides).
 // A nil grants, an empty email or an empty serverID never match a grant, so
 // email-less paths (scope tokens, client_credentials) stay gated. A nil
 // levels keeps the role-or-grant rule.
@@ -120,7 +120,7 @@ func GateOrGrantAllowsEmail(minRole, serverID, email string, users gatewayUserFi
 // Pure: no receiver, no I/O beyond the injected finder, so the consent-screen
 // call sites stay unit-testable without any AuthServer plumbing — the same
 // discipline as applyZohoUserState.
-// A level row or a grant on a server decides whatever its min_role (see
+// A level (individual or group) or a grant on a server decides whatever its min_role (see
 // GateOrGrantAllowsEmail); grants and levels may be nil.
 func FilterServersByGate(servers []db.MCPServer, email string, users gatewayUserFinder, grants GrantChecker, levels AccessLevelLookup) []db.MCPServer {
 	out := make([]db.MCPServer, 0, len(servers))

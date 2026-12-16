@@ -388,10 +388,10 @@ func (sg *ScopedGateway) gatedOutIDs(ctx context.Context) map[string]bool {
 	return out
 }
 
-// minRoleAllows applies b's min_role gate to the caller behind ctx: a
-// server_access_levels row decides first (spec 4.3); otherwise the caller's
+// minRoleAllows applies b's min_role gate to the caller behind ctx: their
+// individual level, else group level, decides first; otherwise the caller's
 // role reaches min_role, OR the caller holds a server_authorizations grant on
-// b. The row and grant arms need an end-user email, so scope tokens and
+// b. The level and grant arms need an end-user email, so scope tokens and
 // client_credentials stay gated exactly as before.
 func (sg *ScopedGateway) minRoleAllows(ctx context.Context, b *BackendServer) bool {
 	email, _ := scopetoken.EndUserEmailFromContext(ctx)

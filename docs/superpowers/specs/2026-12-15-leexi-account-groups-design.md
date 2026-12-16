@@ -219,7 +219,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 4
 
 ### TODO 5 — Frontend: order of the groups in the "Accès" window
-Owner: claude          Status: todo
+Owner: claude          Status: done (sonnet high, reviewed, 1 fix round)
 Depends on: TODO 4 (contract of §5)
 Can run in parallel with: TODO 6
 Difficulty: D2 — one form, one page removed
@@ -270,7 +270,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 6
 
 ### TODO 7 — Docs
-Owner: claude          Status: todo
+Owner: claude          Status: done (2026-12-16)
 Depends on: TODO 1 to TODO 6
 Can run in parallel with: none
 Difficulty: D1 — docs
