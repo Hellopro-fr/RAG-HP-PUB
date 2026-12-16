@@ -59,7 +59,7 @@ Follow spec §7. Short version:
 3. Create the four groups and their members in account-service.
 4. Set the order in the Leexi "Accès" window. **Before this step, nothing is hidden.**
 
-On 2026-12-15 a read-only check of 50 real calls found that every `owner` (50/50) and `participating_users` (51/51) id is a `GET /users` id. Still open: the form of `speakers` on calls where nobody speaks (26 of 50). If Leexi sends `null`, mcp-leexi-service hides these calls from everyone who has a higher group above them and is not part of the call.
+On 2026-12-15 a read-only check of 50 real calls found that every `owner` (50/50) and `participating_users` (51/51) id is a `GET /users` id. The form of `speakers` is settled: calls without speakers have `[]`, never `null` (50 calls), and 63 of 63 of them also had no speakers when opened one by one (2026-12-16). mcp-leexi-service judges them on owner and participants, without a second request (#965).
 
 Before step 4, list the scope tokens and OAuth2 clients whose Leexi filter mode is `none`. Their level is checked only when they are created or edited, so they keep reading every call except those of higher groups, even when the group of their creator gives `self`. Edit or delete the ones that should not.
 
