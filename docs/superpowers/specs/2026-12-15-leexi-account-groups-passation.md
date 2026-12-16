@@ -5,13 +5,13 @@ Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, sa
 
 ## 1. Where it stands
 
-**Do not deploy this branch yet.** TODO 3 has not been reviewed, and TODOs 4 and 5 are missing: there is no way to set the order of the groups, and the frontend still calls removed routes.
+**Do not deploy this branch yet.** TODOs 4 and 5 are missing: there is no way to set the order of the groups, and the frontend still calls removed routes.
 
 | TODO | State |
 |---|---|
 | 1. Gateway boot fix, table `server_group_levels` | Done, reviewed (`989a2f301`) |
 | 2. Cached client of the account-service directory | Done, reviewed (`721c8ffd9`) |
-| 3. The group rule | Code written, 4/4 checks pass, **not reviewed** (`wip` commit) |
+| 3. The group rule | Done, reviewed (`41b582d8c`) |
 | 4. Admin API for the order | Not started |
 | 5. Frontend: order in the "Accès" window | Not started, depends on 4 |
 | 6. account-service: nobody changes their own membership | Done, reviewed (`15103b9db`) |
@@ -36,11 +36,9 @@ Do not reopen them. Details: spec §2 and §3.
 
 ## 4. Next steps
 
-1. **Review TODO 3.** It decides who sees which calls. Main file: `internal/gateway/group_access.go`.
-   The work was interrupted during a test that breaks the code on purpose. One sabotage was left (`if false && !exists`, so a deleted group no longer blocked access). It was found and removed, and the checks pass again. The production diff was read and a search found no other one. Read the test files with the same care.
-2. When it passes, remove the `wip` status (spec TODO 3, this file).
-3. TODO 4, then TODO 5, then TODO 7. Each TODO in the spec is self-contained.
-4. Review the whole branch, then open the PR to `features/poc`.
+1. TODO 3 was reviewed on 2026-12-16: PASS, no sabotage left, 30 of 30 mutants caught by the tests. Its commit keeps `wip` and `NOT REVIEWED` in its message because it was already pushed.
+2. TODO 4, then TODO 5, then TODO 7. Each TODO in the spec is self-contained.
+3. Review the whole branch, then open the PR to `features/poc`.
 
 Checks of TODO 3, from `apps-microservices/mcp-gateway-service`:
 
@@ -62,7 +60,9 @@ Follow spec §7. Short version:
 3. Create the four groups and their members in account-service.
 4. Set the order in the Leexi "Accès" window. **Before this step, nothing is hidden.**
 
-Before step 4, check on a real call that the `owner` and `participating_users` ids of Leexi match `GET /users`. This was never verified, and the hiding depends on it.
+On 2026-12-15 a read-only check of 50 real calls found that every `owner` (50/50) and `participating_users` (51/51) id is a `GET /users` id. Still open: the form of `speakers` on calls where nobody speaks (26 of 50). If Leexi sends `null`, mcp-leexi-service hides these calls from everyone who has a higher group above them and is not part of the call.
+
+Before step 4, list the scope tokens and OAuth2 clients whose Leexi filter mode is `none`. Their level is checked only when they are created or edited, so they keep reading every call except those of higher groups, even when the group of their creator gives `self`. Edit or delete the ones that should not.
 
 ## 6. Open points
 
@@ -71,4 +71,4 @@ Before step 4, check on a real call that the `owner` and `participating_users` i
 - `audit_logs` is also shared by the two services. It works today. Separate task.
 - A member or admin whose email is not printable ASCII cannot be managed through the group endpoints. The number of such users is unknown.
 - A higher-group member without a Leexi account is not protected. Only the count is logged.
-- The Cloud Run deployment of mcp-leexi-service (#960, #961) was not checked after the merge.
+- mcp-leexi-service: the #960 deployment failed, the #961 one succeeded (2026-12-15). No real call was tested after it.

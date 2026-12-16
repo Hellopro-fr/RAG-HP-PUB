@@ -86,7 +86,9 @@ Rejected: reading the tables of account-service in SQL (couples the gateway to a
 3. Create the four groups and their members in account-service. Each person must have signed in once.
 4. Set the order in the Leexi "Accès" window. Before this step nothing is hidden.
 
-Before step 4, check on a real call that Leexi's `owner` and `participating_users` ids match `GET /users` (open since the previous spec, §7).
+On 2026-12-15 a read-only check of 50 real calls found that every `owner` (50/50) and `participating_users` (51/51) id is a `GET /users` id. Still open: the form of `speakers` on calls where nobody speaks (26 of 50). If Leexi sends `null`, mcp-leexi-service hides these calls from everyone who has a higher group above them and is not part of the call.
+
+Before step 4, list the scope tokens and OAuth2 clients whose Leexi filter mode is `none`. Their level is checked only when they are created or edited, so they keep reading every call except those of higher groups, even when the group of their creator gives `self`. Edit or delete the ones that should not.
 
 Rollback: the previous image runs with the new table present. It applies no hiding, so disable the Leexi server first when an order is set.
 
@@ -158,7 +160,7 @@ Checklist before commit:
 - [ ] Commit references F3 TODO 2
 
 ### TODO 3 — Gateway: the group rule
-Owner: claude          Status: review (opus high; gates 4/4, not reviewed, wip commit)
+Owner: claude          Status: done (opus high, reviewed 2026-12-16, 41b582d)
 Depends on: TODO 1 (`ServerGroupLevelRepo`), TODO 2 (`Groups()`)
 Can run in parallel with: TODO 6
 Difficulty: D3 — access control
@@ -279,7 +281,7 @@ Context: the service docs describe the removed group store.
 Goal: docs match the shipped code.
 Scope: in — `apps-microservices/mcp-gateway-service/CLAUDE.md`, `docs/features/F3-leexi-protected-group.md`, a "replaced by" line in the 2026-12-14 spec / out — code.
 Where: the three files above.
-Contract: rule of §3, API of §5, deployment of §7, and the incident of 2026-12-15 with its cause.
+Contract: rule of §3, API of §5, deployment of §7 with the limit on existing tokens, and the incident of 2026-12-15 with its cause. Code comments that say only a `server_access_levels` row decides (`gateway/access_gate.go`, `gateway/scoped_gateway.go`, `gateway/leexi_level.go`, `authserver/server_access.go`) must say "individual level, else group level".
 Config / env: none.
 Done when: `grep -rn "server_protected_groups\|/api/v1/user-groups"` in the gateway docs finds only the history.
 How to test: read against §3 to §7.
