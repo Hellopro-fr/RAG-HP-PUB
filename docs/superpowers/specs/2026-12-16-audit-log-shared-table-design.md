@@ -110,7 +110,7 @@ Estimate: S — uncertainty: low
 
 Context: the audit middleware stores the body of each admin write, up to 10 KB. `sanitizeBody` searches text: it hides only the first match of a fixed list of keys, and only when the value is a string.
 Goal: no value under a sensitive key reaches the table.
-Scope: in — `sanitizeBody` / out — what is audited, response bodies, the audit page.
+Scope: in — `sanitizeBody`, and since 2026-12-16 (review findings, approved by the owner) the stored error responses and the length of stored values / out — what is audited, the audit page.
 
 Where (under `apps-microservices/mcp-gateway-service/internal/auth`): `audit.go`, `audit_test.go`.
 Contract: `sanitizeBody(body string) string`
@@ -118,6 +118,8 @@ Contract: `sanitizeBody(body string) string`
 - A key is sensitive when its lower-case form, without `-` and `_`, contains `password`, `secret`, `token`, `authorization`, `apikey`, `credential`, `cookie` or `privatekey`, or ends with `headers`, `env` or `args` (amended 2026-12-16: the first list missed the real fields `mcp_env`, `default_env` and `extra_env`).
 - Anything else (cut at 10 KB, or not JSON): store `[body not recorded: not valid JSON or over 10 KB]`. A partial body cannot be checked.
 - Empty body: stays empty.
+- The response body stored for a status of 400 or more goes through the same function. A plain-text error becomes the placeholder.
+- `action`, `resource_type`, `resource_id`, `request_method`, `request_path` and `ip_address` are cut to the size of their column, and invalid UTF-8 is replaced: MySQL refuses the whole entry otherwise (Error 1406).
 Approach: `encoding/json` with `UseNumber`, and one recursive function. Known limit, in a comment: a secret inside the value of another key, such as a token in a `url`, is not detected.
 Config / env: none.
 
