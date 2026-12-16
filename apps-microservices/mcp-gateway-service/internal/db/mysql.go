@@ -96,5 +96,18 @@ func Connect(dsn string) (*gorm.DB, error) {
 		}
 	}
 
+	// account-service-backend once migrated the same audit_logs table and left a
+	// NOT NULL `event` column that the gateway never fills, so MySQL refused
+	// every audit entry (Error 1364). Make it optional; no data is dropped.
+	// Only when needed: an ALTER waits for every open transaction on the table.
+	var required int64
+	db.Raw(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()
+		AND table_name = 'audit_logs' AND column_name = 'event' AND is_nullable = 'NO'`).Scan(&required)
+	if required > 0 {
+		if err := db.Exec("ALTER TABLE audit_logs MODIFY event varchar(32) NULL").Error; err != nil {
+			log.Printf("[db] warning: audit_logs.event migration failed: %v", err)
+		}
+	}
+
 	return db, nil
 }
