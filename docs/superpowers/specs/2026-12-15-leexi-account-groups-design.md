@@ -1,6 +1,6 @@
 # F3 rework — Leexi access from the account-service groups
 
-Status: approved 2026-12-15, in progress (see `2026-12-15-leexi-account-groups-passation.md`) · Board: RAG-HP-PUB / F3 · Level: D3
+Status: built, reviewed and tested locally 2026-12-16, not deployed (see `2026-12-15-leexi-account-groups-passation.md`) · Board: RAG-HP-PUB / F3 · Level: D3
 Branch: `fix/mcp-gateway-group-tables`, from `features/poc`
 Replaces, in `2026-12-14-leexi-protected-group-design.md`: §2.1, §2.3, §2.4, §5, §6 and the "requester in G" part of §3. Its header contract (§4), call rule (§3) and search rule (§7) stay.
 
@@ -95,7 +95,7 @@ Rollback: the previous image runs with the new table present. It applies no hidi
 ## 8. Out of scope
 
 - Groups on servers other than Leexi.
-- `audit_logs`: account-service and the gateway also share this table name. It works today. Separate task.
+- `audit_logs`: account-service and the gateway also share this table name. Broken when both services create it (checked 2026-12-16 on a local shared MySQL): each model adds NOT NULL columns that the other does not fill, so every insert of both services fails with Error 1364. account-service ignores the error. Production not checked. Separate task.
 
 ## 9. TODOs
 
@@ -257,7 +257,7 @@ Scope: in — the two handlers and tests / out — group create, rename, delete.
 
 Where: `apps-microservices/account-service-backend/internal/api/admin_group_handlers.go`, `admin_group_handlers_test.go`, the service `CLAUDE.md`.
 Contract: `writeJSONErr(w, 403, "own_membership", "you cannot change your own group membership")`. Compare after trim, case-insensitive. An empty or non-printable-ASCII caller or target email is refused too (403 for the caller, 400 for the target): MySQL folds accents, so a look-alike could reach the caller's row.
-Known limit: an admin can still delete and recreate a group; the audit log records it.
+Known limit: an admin can still delete and recreate a group; the audit log should record it, but its inserts fail (see `audit_logs` in §8).
 Config / env: none.
 
 Done when: tests cover own email on add and remove, another case, spaces, an accented variant, another person still works.

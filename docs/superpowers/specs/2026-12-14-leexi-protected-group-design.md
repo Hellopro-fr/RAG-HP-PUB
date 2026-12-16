@@ -1,6 +1,6 @@
 # F3 — Global user groups and the Leexi protected group
 
-Status: §2.1, §2.3, §2.4, §5 and §6 replaced by `2026-12-15-leexi-account-groups-design.md`. The first version (#959) stopped the gateway at boot on 2026-12-15 and was rolled back · Board: RAG-HP-PUB / F3 · Level: D3
+Status: §2.1, §2.3, §2.4, §5, §6 and the "requester in G" part of §3 replaced by `2026-12-15-leexi-account-groups-design.md`. The first version (#959) stopped the gateway at boot on 2026-12-15 and was rolled back · Board: RAG-HP-PUB / F3 · Level: D3
 Branch: `feat/leexi-protected-group`, created from `feat/leexi-access-level` (F2, PR #958, not merged yet).
 
 ## 1. Problem

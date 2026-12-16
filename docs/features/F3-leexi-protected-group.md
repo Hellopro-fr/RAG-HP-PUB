@@ -17,7 +17,9 @@ Not shipped yet (rewritten 2026-12-16) · project RAG-HP-PUB · level D3
   - "Part of a call" means owner or listed participant in Leexi.
   - A person of a higher group without a Leexi account is not protected.
   - Nobody can add or remove themselves from a group. Any gateway admin can still change the order; it is logged.
-  - If account-service is down for more than 10 minutes, or a ranked group is deleted there, all Leexi calls are refused. For a deleted group, remove its row in "Accès" and save.
+  - If account-service is down, the gateway uses its last copy of the groups until it is 10 minutes old. Without such a copy (for example after a gateway restart), all Leexi calls are refused. Access returns by itself, up to 10 seconds after account-service is back.
+  - If a ranked group is deleted in account-service, all Leexi calls are refused within a minute. Remove its row in "Accès", save and confirm.
+  - Changes of group members may leave no trace: the shared audit table refuses the entries (see Left / watch).
   - An older token without a Leexi filter keeps reading every call except those of higher groups, until it is edited.
 
 ## For Claude
@@ -31,13 +33,15 @@ Not shipped yet (rewritten 2026-12-16) · project RAG-HP-PUB · level D3
 - **Files (mcp-gateway-frontend):** `ServerAccessLevelsModal.vue`, `api/server-group-levels.ts`. The "Groupes" page is removed.
 - **Files (mcp-leexi-service, live since 2026-12-15):** `internal/tools/calls.go`, `internal/transport/scope.go`, `internal/leexi/users.go`.
 - **Incident of 2026-12-15:** the first version (#959) migrated gateway models onto `user_groups` and `user_group_members`, which account-service owns in the same MySQL database. The gateway exited at boot (Error 1068), every MCP route answered 502, and production was rolled back. The local test had missed it because its database had no account-service tables. `TestConnectBesideAccountService` now replays it; it needs `MCP_TEST_MYSQL_DSN` and does not run in CI.
-- **Decisions:** groups are read through the API, not in SQL. Order and level stay in the gateway. Every doubt refuses. No super-admin and no bypass. Protected search returns whole Leexi pages and `next_page`, without a total.
+- **Decisions:** groups are read through the API, not in SQL. Order and level stay in the gateway. Every doubt refuses, except a member email outside printable ASCII: it is dropped with a log, so that person is not protected. No super-admin and no bypass. Protected search returns whole Leexi pages and `next_page`, without a total.
 - **Cut (ponytail):** groups on other servers, an audit table, drag-and-drop ordering.
-- **Verified by:** Go tests (`TestGroupAccess*`, `TestLeexiProtectedHeaders`, `TestServerGroupLevel*`, `accountdir`), mutation tests in both reviews, the boot test on MySQL 8.4.13 (2026-12-16), vitest for the window.
+- **Verified by:** Go tests (`TestGroupAccess*`, `TestLeexiProtectedHeaders`, `TestServerGroupLevel*`, `accountdir`), mutation tests in both reviews, the boot test on MySQL 8.4.13 (2026-12-16), vitest for the window. Local run of 2026-12-16 with the real account-service on one shared database, test data and a fake Leexi API: order set in a browser, search, transcript and summary for five people, deleted group, outage, restart and recovery.
 - **Deployment and rollback:** spec §7. Order: account-service-backend, mcp-gateway-service, mcp-gateway-frontend, then the groups, then the order. Do not roll back to the first F3 image: it does not start.
 - **Left / watch:**
   1. Form of `speakers` on calls where nobody speaks (spec §7). Settle it before the order is set.
   2. If Leexi fails while one call of a search is checked, that call is left out with only a server log.
   3. F2 search asks Leexi only for calls where the user is a listed participant, so a call they own without being listed may be missing from it.
-  4. After a Leexi server is enabled again or its URL changes, it is registered for an instant without its tool prefix, so a call in that instant gets no Leexi header.
-  5. Specs: `docs/superpowers/specs/2026-12-15-leexi-account-groups-design.md`, and `2026-12-14-leexi-protected-group-design.md` for the headers and the call rule.
+  4. After a Leexi server is enabled again, its URL or auth header changes, "Découvrir" is used, or a health check recovers it, it is registered for an instant without its tool prefix, so a call in that instant gets no Leexi header.
+  5. `audit_logs` is shared by account-service and the gateway, and each blocks the other's inserts (Error 1364, seen locally; production not checked). Use the `[groups]` log line of the gateway for the order; membership changes have no equivalent.
+  6. mcp-leexi-service has no authentication on `/mcp` and `/sse`: without the gateway's headers it returns every call. Production uses Cloud Run with internal ingress. The old VM copy publishes port 8589 in `docker-compose.yml`: keep it stopped, and check that the Leexi server row and `LEEXI_INTERNAL_URL` point to Cloud Run before the order is set.
+  7. Specs: `docs/superpowers/specs/2026-12-15-leexi-account-groups-design.md`, and `2026-12-14-leexi-protected-group-design.md` for the headers and the call rule.

@@ -5,7 +5,7 @@ Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, sa
 
 ## 1. Where it stands
 
-All TODOs are done. Left: the review of the whole branch, a local run in a browser, then the PR to `features/poc`.
+All TODOs are done. The whole branch is reviewed and was run locally in a browser on 2026-12-16 (details in `docs/features/F3-leexi-protected-group.md`). Left: the PR to `features/poc`, then the deployment (spec §7).
 
 | TODO | State |
 |---|---|
@@ -67,7 +67,7 @@ Before step 4, list the scope tokens and OAuth2 clients whose Leexi filter mode 
 
 - The gateway tests do not run in CI, so the test that protects against this crash runs only by hand. Separate task.
 - That test (`TestNoAccountServiceTables`) does not follow GORM relations (`belongs-to`, `many2many`). No current model has one.
-- `audit_logs` is also shared by the two services. It works today. Separate task.
+- `audit_logs` is also shared by the two services. Broken when both services create it (checked 2026-12-16 on a local shared MySQL): each model adds NOT NULL columns that the other does not fill, so every insert of both services fails with Error 1364. account-service ignores the error. Production not checked. Separate task.
 - A member or admin whose email is not printable ASCII cannot be managed through the group endpoints. The number of such users is unknown.
 - A higher-group member without a Leexi account is not protected. Only the count is logged.
 - mcp-leexi-service: the #960 deployment failed, the #961 one succeeded (2026-12-15). No real call was tested after it.
