@@ -57,15 +57,29 @@ func (h *adminServiceDetailHandler) get(w http.ResponseWriter, id string) {
 	_ = json.NewEncoder(w).Encode(redactClient(*c))
 }
 
+// updatableColumns lists the only columns an update may change. Keep it an
+// allow-list: GORM accepts both column names and Go field names as keys.
+var updatableColumns = map[string]bool{
+	"name":                true,
+	"description":         true,
+	"logo_url":            true,
+	"brand_color":         true,
+	"redirect_uris":       true,
+	"allowed_roles":       true,
+	"logout_webhook_url":  true,
+	"token_ttl_seconds":   true,
+	"refresh_ttl_seconds": true,
+	"claim_mappings":      true,
+	"scope":               true,
+	"is_active":           true,
+}
+
 func (h *adminServiceDetailHandler) update(w http.ResponseWriter, r *http.Request, id string) {
 	var fields map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
 		writeJSONErr(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	delete(fields, "id")
-	delete(fields, "client_id")
-	delete(fields, "client_secret_enc")
 	for _, key := range []string{"redirect_uris", "allowed_roles", "claim_mappings"} {
 		if v, ok := fields[key]; ok && v != nil {
 			b, _ := json.Marshal(v)
@@ -80,6 +94,11 @@ func (h *adminServiceDetailHandler) update(w http.ResponseWriter, r *http.Reques
 		if v, ok := fields[jsonKey]; ok {
 			fields[col] = v
 			delete(fields, jsonKey)
+		}
+	}
+	for key := range fields {
+		if !updatableColumns[key] {
+			delete(fields, key)
 		}
 	}
 	if err := h.deps.Repo.Update(id, fields); err != nil {

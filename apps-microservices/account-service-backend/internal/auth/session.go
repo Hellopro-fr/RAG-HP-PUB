@@ -57,19 +57,12 @@ func GetSession(r *http.Request, secret string) (*SessionData, error) {
 	if idx <= 0 || idx == len(c.Value)-1 {
 		return nil, errors.New("malformed session cookie")
 	}
-	tokenPart, dataPart := c.Value[:idx], c.Value[idx+1:]
-	if _, err := ValidateJWT(tokenPart, secret, "session"); err != nil {
-		return nil, err
-	}
-	body, err := base64.RawURLEncoding.DecodeString(dataPart)
+	// Only the token is signed: the identity must come from its claims.
+	claims, err := ValidateJWT(c.Value[:idx], secret, "session")
 	if err != nil {
 		return nil, err
 	}
-	var d SessionData
-	if err := json.Unmarshal(body, &d); err != nil {
-		return nil, err
-	}
-	return &d, nil
+	return &SessionData{Email: claims.Email, DisplayName: claims.Name}, nil
 }
 
 func ClearSession(w http.ResponseWriter) {
