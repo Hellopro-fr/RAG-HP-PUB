@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"mcp-gateway/internal/db"
 )
@@ -219,5 +220,74 @@ func TestSanitizeBody_KeepsHarmlessBody(t *testing.T) {
 		if got := sanitizeBody(in); got != in {
 			t.Errorf("harmless body changed:\n got %s\nwant %s", got, in)
 		}
+	}
+}
+
+// auditEntry returns the entry stored for a request answered with status and body.
+func auditEntry(r *http.Request, status int, body string) *db.AuditLog {
+	m := &AuditMiddleware{ch: make(chan *db.AuditLog, 1)}
+	m.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	})).ServeHTTP(httptest.NewRecorder(), r)
+	return <-m.ch
+}
+
+func TestAuditMiddleware_HidesSecretsInErrorResponse(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":"unreachable","server":{"mcp_args":["FAKE1"],"mcp_env":{"K":"FAKE2"}}}`: `{"error":"unreachable","server":{"mcp_args":"***","mcp_env":"***"}}`,
+		`{"error":"` + strings.Repeat("A", auditMaxBodyBytes) + `"}`:                      wantBodyNotRecorded,
+		"token FAKE1 refused": wantBodyNotRecorded,
+		"":                    "",
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/servers/s1/discover", nil)
+		if got := auditEntry(r, http.StatusBadGateway, body).ResponseBody; got != want {
+			t.Errorf("stored response of %.60q = %.100q, want %.100q", body, got, want)
+		}
+	}
+}
+
+// MySQL refuses the whole entry when one value is longer than its column.
+func TestAuditMiddleware_CutsValuesToColumnSize(t *testing.T) {
+	long := strings.Repeat("\u00e9", 600)
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/servers", nil)
+	r.URL.Path = "/api/v1/" + long + "/" + long + "/" + long
+	r.Header.Set("X-Forwarded-For", long)
+
+	e := auditEntry(r, http.StatusOK, "")
+	for name, f := range map[string]struct {
+		got string
+		max int
+	}{
+		"action":        {e.Action, 50},
+		"resource_type": {e.ResourceType, 50},
+		"resource_id":   {e.ResourceID, 255},
+		"request_path":  {e.RequestPath, 500},
+		"ip_address":    {e.IPAddress, 45},
+	} {
+		if n := utf8.RuneCountInString(f.got); n != f.max || !utf8.ValidString(f.got) {
+			t.Errorf("%s has %d characters (valid UTF-8: %v), want %d", name, n, utf8.ValidString(f.got), f.max)
+		}
+	}
+
+	r = httptest.NewRequest("LONGMETHOD-"+strings.Repeat("A", 60), "/mcp", nil)
+	if e := auditEntry(r, http.StatusOK, ""); len(e.RequestMethod) != 10 || len(e.Action) != 50 {
+		t.Errorf("method %q and action %q do not fit their columns", e.RequestMethod, e.Action)
+	}
+
+	r = httptest.NewRequest(http.MethodPut, "/api/v1/servers/s1/enable", nil)
+	r.URL.Path = "/api/v1/servers/s\xff1/enable"
+	if e := auditEntry(r, http.StatusOK, ""); e.Action != "update.enable" || !utf8.ValidString(e.ResourceID+e.RequestPath) {
+		t.Errorf("action %q, resource %q, path %q: want valid UTF-8", e.Action, e.ResourceID, e.RequestPath)
+	}
+}
+
+// The Content-Type comes from the caller: stored as it is, it could make MySQL
+// refuse the entry.
+func TestAuditMiddleware_MultipartHeaderIsNotStored(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/servers", strings.NewReader("x"))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=\xff"+strings.Repeat("A", 70000))
+	if got := auditEntry(r, http.StatusOK, "").RequestBody; got != "[multipart upload]" {
+		t.Errorf("stored body starts with %.60q, want [multipart upload]", got)
 	}
 }

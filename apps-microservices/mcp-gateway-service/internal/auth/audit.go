@@ -99,7 +99,7 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 			tee := io.TeeReader(r.Body, &cappedWriter{w: &auditBuf, max: auditMaxBodyBytes})
 			r.Body = teeReadCloser{Reader: tee, Closer: r.Body}
 		} else if isAPIWrite && isMultipart {
-			requestBody = "[multipart upload: " + ct + "]"
+			requestBody = "[multipart upload]"
 		}
 
 		// Capture response.
@@ -119,17 +119,17 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 
 		entry := &db.AuditLog{
 			UserEmail:      UserEmailFromContext(r.Context()),
-			Action:         action,
-			ResourceType:   resourceType,
-			ResourceID:     resourceID,
-			RequestMethod:  method,
-			RequestPath:    path,
+			Action:         fitColumn(action, 50),
+			ResourceType:   fitColumn(resourceType, 50),
+			ResourceID:     fitColumn(resourceID, 255),
+			RequestMethod:  fitColumn(method, 10),
+			RequestPath:    fitColumn(path, 500),
 			RequestBody:    requestBody,
 			ResponseStatus: rc.status,
-			IPAddress:      extractIP(r),
+			IPAddress:      fitColumn(extractIP(r), 45),
 		}
 		if rc.status >= 400 {
-			entry.ResponseBody = rc.body.String()
+			entry.ResponseBody = sanitizeBody(rc.body.String())
 		}
 
 		select {
@@ -138,6 +138,13 @@ func (m *AuditMiddleware) Wrap(next http.Handler) http.Handler {
 			log.Printf("[audit] channel full — dropping audit entry for %s %s", method, path)
 		}
 	})
+}
+
+// fitColumn cuts s to the size of its varchar column in db.AuditLog, and
+// replaces invalid UTF-8. MySQL would refuse the whole entry otherwise.
+func fitColumn(s string, size int) string {
+	r := []rune(s)
+	return string(r[:min(len(r), size)])
 }
 
 // bodyNotRecorded replaces a body that cannot be checked for secrets.
@@ -160,7 +167,7 @@ func sanitizeBody(body string) string {
 		return ""
 	}
 	// json.Valid also refuses data after the first value, which Decode ignores.
-	if !json.Valid([]byte(body)) {
+	if len(body) > auditMaxBodyBytes || !json.Valid([]byte(body)) {
 		return bodyNotRecorded
 	}
 	dec := json.NewDecoder(strings.NewReader(body))
