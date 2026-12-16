@@ -118,8 +118,11 @@ more than one requester means no requester.
   - `next_page` can be set with a short or empty `data`: the 5-page ceiling was
     reached, or that page failed. A failure of the first page is an error.
   - `page` is clamped to at least 1 and `items` to 1-100.
-  - A list item without readable participants or without speakers costs one extra
-    `GET /calls/{uuid}`; it is dropped when that fails. No fetch is made when the
+  - A list item without readable participants or without a readable `speakers` list
+    costs one extra `GET /calls/{uuid}`; it is dropped when that fails. `"speakers": []`
+    needs no fetch: `owner` and `participating_users` alone decide, so a protected
+    person who is in neither is not detected. Checked on 2026-12-16: 35 of 50 real list
+    items had `[]`, and the full call had `[]` too for the 5 opened. No fetch is made when the
     item's full list of people already holds a protected user and not the requester:
     it is dropped.
 

@@ -326,13 +326,14 @@ func decodeCallList(raw json.RawMessage, err error) ([]map[string]json.RawMessag
 }
 
 // isCallVisible applies checkCallProtected to a list item, or to the full call
-// when the item does not name its participants or its speakers. An item that
+// when the item does not name its participants or has no readable speakers list.
+// An empty list needs no fetch: the full call has an empty list too. An item that
 // already names a protected person and not the requester is dropped unfetched.
 func isCallVisible(ctx context.Context, clients *Clients, call map[string]json.RawMessage) bool {
 	people, ok := callParticipants(call)
 	var speakers []json.RawMessage
 	_ = json.Unmarshal(call["speakers"], &speakers)
-	if !ok || people[0].UUID == "" || len(speakers) == 0 {
+	if !ok || people[0].UUID == "" || speakers == nil {
 		// A complete list of people (owner readable too) that already settles it (§3 steps 2-3) needs no fetch.
 		if protected, requester, _ := transport.ProtectionFromContext(ctx); ok && people[0].UUID != "" && !isPartOf(people, requester) &&
 			slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
