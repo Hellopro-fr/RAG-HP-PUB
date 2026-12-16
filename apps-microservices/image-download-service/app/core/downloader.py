@@ -171,6 +171,35 @@ def _delete_image_files(image_entry: Dict, storage_base: str = "/app/storage",
             logger.warning(f"Failed to delete {path}: {e}")
 
 
+async def _get_image_bytes(url: str, timeout: aiohttp.ClientTimeout, proxy_url: Optional[str],
+                           log_prefix: str = "") -> Tuple[int, Optional[bytes]]:
+    """
+    GET d'une image, commun aux produits, aux pages et aux logos.
+
+    1er essai : un agent de navigateur tiré dans USER_AGENTS (comportement d'avant).
+    Sur un 403, et seulement sur un 403 : 2e essai immédiat, par le même proxy, sans
+    en-tête User-Agent, donc avec l'agent par défaut d'aiohttp (« Python/3.x aiohttp/x »).
+    A679 · 7579 : un site fournisseur refuse un agent de navigateur seul (403) et accepte
+    celui d'aiohttp (200). Ce 2e essai ne consomme pas de tentative de la boucle de l'appelant.
+
+    Rend (statut HTTP final, contenu) ; contenu = None hors 200. Une erreur réseau remonte
+    à l'appelant, qui la classe et la reprend comme avant.
+    """
+    kwargs = {"proxy": proxy_url} if proxy_url else {}
+    status = 0
+    for user_agent in (random.choice(USER_AGENTS), None):
+        headers = {"User-Agent": user_agent} if user_agent else None
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.get(url, **kwargs) as response:
+                status = response.status
+                if status == 200:
+                    return status, await response.read()
+        if status != 403 or user_agent is None:
+            break
+        logger.info(f"{log_prefix}HTTP 403 pour {url} : 2e essai avec l'agent par défaut d'aiohttp")
+    return status, None
+
+
 class Downloader:
     def __init__(self):
         from image_download_service.core.image_processor import ImageProcessor, process_logo
@@ -255,50 +284,41 @@ class Downloader:
 
         for attempt in range(retries):
             try:
-                headers = {"User-Agent": random.choice(USER_AGENTS)}
-                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                    kwargs = {}
-                    if self.proxy_url:
-                        kwargs["proxy"] = self.proxy_url
-
-                    async with session.get(url, **kwargs) as response:
-                        logger.info(f"Download status for {url}: {response.status}")
-                        if response.status == 200:
-                            content = await response.read()
-
-                            try:
-                                paths = self.image_processor.process_image(
-                                    content=content,
-                                    domain=domain,
-                                    product_id=product_id,
-                                    product_name=product_name,
-                                    base_storage_dir=storage_base,
-                                    filename=filename,
-                                )
-                                paths["url_source"] = url
-                                return {"status": "ok", "paths": paths}
-                            except Exception as e:
-                                logger.error(f"Image processing failed for {url}: {e}")
-                                # Erreur de traitement = pas de retry, l'image est corrompue
-                                return {
-                                    "status": "error",
-                                    "reason": f"Traitement échoué — Image corrompue ou format non supporté: {e}",
-                                    "categorie": "processing",
-                                    "severite": "error"
-                                }
-                            
-                        else:
-                            reason, categorie, severite = _classify_http_error(response.status)
-                            logger.warning(f"Failed to download {url}: Status {response.status}")
-                            last_error_info = {
-                                "status": "error",
-                                "reason": reason,
-                                "categorie": categorie,
-                                "severite": severite
-                            }
-                            # Pour les 4xx (sauf 429), pas de retry car c'est une erreur permanente
-                            if 400 <= response.status < 500 and response.status != 429:
-                                return last_error_info
+                status, content = await _get_image_bytes(url, timeout, self.proxy_url)
+                logger.info(f"Download status for {url}: {status}")
+                if status == 200:
+                    try:
+                        paths = self.image_processor.process_image(
+                            content=content,
+                            domain=domain,
+                            product_id=product_id,
+                            product_name=product_name,
+                            base_storage_dir=storage_base,
+                            filename=filename,
+                        )
+                        paths["url_source"] = url
+                        return {"status": "ok", "paths": paths}
+                    except Exception as e:
+                        logger.error(f"Image processing failed for {url}: {e}")
+                        # Erreur de traitement = pas de retry, l'image est corrompue
+                        return {
+                            "status": "error",
+                            "reason": f"Traitement échoué — Image corrompue ou format non supporté: {e}",
+                            "categorie": "processing",
+                            "severite": "error"
+                        }
+                else:
+                    reason, categorie, severite = _classify_http_error(status)
+                    logger.warning(f"Failed to download {url}: Status {status}")
+                    last_error_info = {
+                        "status": "error",
+                        "reason": reason,
+                        "categorie": categorie,
+                        "severite": severite
+                    }
+                    # Pour les 4xx (sauf 429), pas de retry car c'est une erreur permanente
+                    if 400 <= status < 500 and status != 429:
+                        return last_error_info
 
             except Exception as e:
                 reason, categorie, severite = _classify_network_error(e)
@@ -708,24 +728,19 @@ class Downloader:
 
         for attempt in range(retries):
             try:
-                headers = {"User-Agent": random.choice(USER_AGENTS)}
-                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                    kwargs = {}
-                    if self.proxy_url:
-                        kwargs["proxy"] = self.proxy_url
-
-                    async with session.get(url_image, **kwargs) as response:
-                        logger.info(f"[process_page_image] Download status {url_image}: {response.status}")
-                        if response.status == 200:
-                            content = await response.read()
-                            break  # Téléchargement réussi → sortir de la boucle retry
-                        else:
-                            reason, _cat, _sev = _classify_http_error(response.status)
-                            last_error_msg = reason
-                            logger.warning(f"[process_page_image] {reason}")
-                            # 4xx permanentes → pas de retry
-                            if 400 <= response.status < 500 and response.status != 429:
-                                break
+                status, content = await _get_image_bytes(
+                    url_image, timeout, self.proxy_url, "[process_page_image] "
+                )
+                logger.info(f"[process_page_image] Download status {url_image}: {status}")
+                if status == 200:
+                    break  # Téléchargement réussi → sortir de la boucle retry
+                else:
+                    reason, _cat, _sev = _classify_http_error(status)
+                    last_error_msg = reason
+                    logger.warning(f"[process_page_image] {reason}")
+                    # 4xx permanentes → pas de retry
+                    if 400 <= status < 500 and status != 429:
+                        break
 
             except Exception as e:
                 reason, _cat, _sev = _classify_network_error(e)
@@ -857,24 +872,19 @@ class Downloader:
 
         for attempt in range(retries):
             try:
-                headers = {"User-Agent": random.choice(USER_AGENTS)}
-                async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-                    kwargs = {}
-                    if self.proxy_url:
-                        kwargs["proxy"] = self.proxy_url
-
-                    async with session.get(url_logo, **kwargs) as response:
-                        logger.info(f"[process_logo_download] Download status {url_logo}: {response.status}")
-                        if response.status == 200:
-                            content = await response.read()
-                            break  # Telechargement reussi -> sortir de la boucle retry
-                        else:
-                            reason, _cat, _sev = _classify_http_error(response.status)
-                            last_error_msg = reason
-                            logger.warning(f"[process_logo_download] {reason}")
-                            # 4xx permanentes -> pas de retry
-                            if 400 <= response.status < 500 and response.status != 429:
-                                break
+                status, content = await _get_image_bytes(
+                    url_logo, timeout, self.proxy_url, "[process_logo_download] "
+                )
+                logger.info(f"[process_logo_download] Download status {url_logo}: {status}")
+                if status == 200:
+                    break  # Telechargement reussi -> sortir de la boucle retry
+                else:
+                    reason, _cat, _sev = _classify_http_error(status)
+                    last_error_msg = reason
+                    logger.warning(f"[process_logo_download] {reason}")
+                    # 4xx permanentes -> pas de retry
+                    if 400 <= status < 500 and status != 429:
+                        break
 
             except Exception as e:
                 reason, _cat, _sev = _classify_network_error(e)
