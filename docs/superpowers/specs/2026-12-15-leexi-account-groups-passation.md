@@ -1,6 +1,6 @@
 # Passation — F3 rework: Leexi access from the account-service groups
 
-Date: 2026-12-15 · Branch: `fix/mcp-gateway-group-tables`, from `features/poc` · No PR yet
+Date: 2026-12-15 · Branch: `fix/mcp-gateway-group-tables`, from `features/poc` · PR #964 into `features/poc`
 Spec (source of truth, 7 TODOs): `2026-12-15-leexi-account-groups-design.md`, same folder
 
 ## 1. Where it stands
