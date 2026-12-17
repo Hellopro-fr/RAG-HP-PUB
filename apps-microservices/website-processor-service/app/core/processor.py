@@ -67,6 +67,33 @@ def _check_existing_classification(url: str, domaine: str) -> str | None:
     
     return None
 
+def _register_reference_pages(domain: str, pages: list[dict]) -> None:
+    """
+    Fait des pages d'un lot en-tête / pied les pages témoins du site : les lignes qu'elles
+    répètent (menus, pied de page) sont retirées des pages sans <main>.
+
+    Ne lève jamais d'exception : le lot est déjà sorti de Redis, et une erreur sur les
+    témoins ne doit pas faire échouer l'extraction de son en-tête ou de son pied.
+    """
+    try:
+        redis_manager.set_reference_pages(domain, {
+            page["url"]: TrafilaturaHp({"url": page["url"], "content": page["text"]}).line_keys()
+            for page in pages
+        })
+    except Exception as e:
+        logger.error(f"[{domain}] - Reference pages not saved, batch processed anyway: {e}")
+
+def _find_repeated_lines(domain: str, url: str, line_keys: set[str]) -> set[str]:
+    """
+    Rend les lignes de la page que son site répète. Aucune en cas d'erreur : la page garde
+    ses menus plutôt que d'être perdue.
+    """
+    try:
+        return redis_manager.find_repeated_lines(domain, url, line_keys)
+    except Exception as e:
+        logger.error(f"[{url}] - Repeated lines not searched, page kept whole: {e}")
+        return set()
+
 def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") -> dict:
     """
     Prend un dictionnaire de produit, le nettoie et prépare le message
@@ -128,6 +155,7 @@ def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") 
         try:
             # Extract the inner website_data dicts for processing
             batch_website_data = [d.get("data", d) for d in batch_payloads]
+            _register_reference_pages(domain, batch_website_data)
             
             # Extract HTML content from the website_data
             html_sources = [d.get("text", "") for d in batch_website_data]
@@ -174,9 +202,10 @@ def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") 
 
     # Étape 3: STANDARD PAGE TREATMENT
     else:
+        domaine = website_data.get("domaine", get_domain_from_url(url))
+
         # --- Étape 3.0: Bypass - Vérifier si la page a déjà été classifiée ---
         if not page_type:
-            domaine = website_data.get("domaine", get_domain_from_url(url))
             existing_page_type = _check_existing_classification(url, domaine)
             if existing_page_type:
                 # Injecter le page_type existant pour déclencher le bypass
@@ -195,7 +224,8 @@ def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") 
         }
 
         # Étape 3.2: Extraire le contenu nettoyé avec Trafilatura, avec une logique de retry et fallback
-        trafilatura = TrafilaturaHp(info)
+        trafilatura = TrafilaturaHp(
+            info, find_repeated_lines=lambda line_keys: _find_repeated_lines(domaine, url, line_keys))
         data_extracted = ""
         max_retries = 3
 
