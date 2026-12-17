@@ -3,7 +3,7 @@ python-dotenv
 beautifulsoup4
 bs4
 trafilatura[all]
-markdownify
+markdownify==1.2.4
 langdetect
 sentence_splitter
 python-multipart
@@ -15,8 +15,8 @@ aio-pika
 psutil
 prometheus-client
 waitress
-boilerpy3
+boilerpy3==1.0.7
 jpype1
-redis
+redis==8.0.1
 tldextract
 pymilvus

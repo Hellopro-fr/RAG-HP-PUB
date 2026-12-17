@@ -6,14 +6,14 @@ Extracts and cleans web page content using Trafilatura/Go-Trafilatura/Boilerpy3 
 
 - Python 3.13, aio_pika (async), trafilatura, beautifulsoup4, boilerpy3, langdetect, redis, tldextract, pymilvus, psutil, prometheus-client
 - Go binary: `go-trafilatura-hp` (built from `libs/common-utils/cleaner/go-trafilatura`)
-- Multi-stage Docker: Go 1.24 builder + Python 3.13 slim + JRE (for boilerpy3)
+- Multi-stage Docker: Go 1.25 builder + Python 3.13 slim + JRE (for boilerpy3)
 - Shared lib: `libs/common-utils` (TrafilaturaHp, HeaderFooterExtractor, DLQProperties, MilvusWebsiteCrud)
 
 ## Build / Run
 
 - **Build**: `docker build -f Dockerfile -t website-processor-service .` (from repo root)
 - **Run**: Docker; requires `RABBITMQ_URL`, Redis connection. Prometheus metrics on port 8530
-- **Tests**: `pytest tests/` (conftest aliases `website_processor_service` -> `app/` to match the Docker copy path)
+- **Tests**: `pytest tests/` (conftest aliases `website_processor_service` -> `app/` to match the Docker copy path). Needs `pytest-asyncio` and `fakeredis[lua]`
 
 ## Folder Structure
 
@@ -22,7 +22,7 @@ app/
   main.py                # Async entry point + Prometheus
   core/
     processor.py         # process_website_data_for_embedding() - 3-tier extraction fallback
-    redis_manager.py     # Header/footer batch buffering in Redis
+    redis_manager.py     # Header/footer batch buffering + reference pages of each site, in Redis
     exceptions.py        # BatchProcessingError
   messaging/
     consumer.py          # Async consumer with DLQ, retry, batch error resurrection
@@ -42,6 +42,8 @@ requirements.txt
 ## Conventions
 
 - Extraction cascade: Trafilatura Python -> Go-Trafilatura -> Boilerpy3 (3 retries each)
+- First step of the cascade, by page: with `<main>`, its content; without, all of Boilerpy3's text minus the lines repeated across the site (menus, footer), and Trafilatura only if Boilerpy3 gives nothing (A831)
+- Repeated line = seen on at least 2 of the site's reference pages. Reference pages: the last complete header/footer batch (3 pages), then the next different pages without `<main>`, 5 at most. Redis key `reference_pages:<domain>`: hashes of the lines only, 7 days. An error there is logged and never loses a page: it just keeps its menus
 - Deeply nested DOMs: `main.py` raises `sys.setrecursionlimit(20000)`; residual `RecursionError` is classified PERMANENT in the consumer (straight to DLQ, no retry burn) and `_md_safe` in common-utils degrades markdownify failures to empty extraction
 - Headers/footers buffered in Redis, processed as batch via HeaderFooterExtractor
 - Bypass: if page already classified in Milvus, skip template-llm-service
