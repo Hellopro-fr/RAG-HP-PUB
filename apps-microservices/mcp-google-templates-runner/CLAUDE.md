@@ -6,7 +6,7 @@ Python sidecar that hosts stdio MCP servers spawned by the gateway's Templates f
 
 - Python 3.11, FastAPI, Uvicorn, asyncio
 - `mcp-proxy` wraps stdio MCP servers into SSE/HTTP
-- Upstream packages: `analytics-mcp` (GA4), `mcp-gsc` (Search Console)
+- Upstream packages: `analytics-mcp` (GA4), `mcp-search-console` (Search Console, console script `mcp-gsc`)
 
 ## Environment Variables
 

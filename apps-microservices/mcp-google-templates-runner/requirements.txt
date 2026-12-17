@@ -5,5 +5,5 @@ pydantic-settings
 httpx
 mcp-proxy
 analytics-mcp
-mcp-gsc
+mcp-search-console==0.6.0
 cryptography

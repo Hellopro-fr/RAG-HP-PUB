@@ -1,2 +1,2 @@
 mcp-proxy>=0.11.0
-mcp-gsc
+mcp-search-console==0.6.0

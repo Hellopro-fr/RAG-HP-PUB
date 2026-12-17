@@ -4,8 +4,8 @@ MCP server exposing Google Search Console data as MCP tools over SSE and streama
 
 ## Tech Stack
 
-- Python 3.10
-- `mcp-gsc` (community MCP server for Google Search Console, stdio-only)
+- Python 3.11 (required by `mcp-search-console`)
+- `mcp-search-console` (community MCP server for Google Search Console, `AminForou/mcp-gsc`; console script `mcp-gsc`, stdio)
 - `mcp-proxy` (wraps stdio transport into SSE + streamable HTTP)
 - Docker
 
@@ -52,10 +52,14 @@ Host-side (in `.env`):
 | Tool | Description |
 |---|---|
 | `get_search_analytics` | Retrieve search analytics data (up to 25,000 rows) |
-| `inspect_url` | Inspect a URL in Search Console |
-| `list_sitemaps` | List sitemaps for a property |
-| `get_property_info` | Get property information |
-| `get_quick_wins` | Detect quick-win SEO opportunities |
+| `get_advanced_search_analytics` | Filtered analytics; `scope="generative_ai"` limits to AI features |
+| `get_ai_performance` | AI Overviews / AI Mode clicks and impressions vs overall, with AI share (data from 2026-05-18) |
+| `compare_search_periods` | Period comparison; also takes `scope="generative_ai"` |
+| `inspect_url_enhanced` | Inspect a URL in Search Console |
+| `list_sitemaps_enhanced` | List sitemaps for a property |
+| `get_site_details` | Get property information |
+
+Call `get_capabilities` for the full list (23 tools in 0.6.0).
 
 ## Endpoints
 
