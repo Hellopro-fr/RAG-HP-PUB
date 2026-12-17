@@ -234,7 +234,7 @@ class CaracterisationProduitGenerator:
         """
         Nettoie et prépare les caractéristiques pour le prompt LLM
         - Enlève micro-explication et autres-formulations des valeurs
-        - Ajoute type=Textuelle si nécessaire
+        - Ajoute type=Textuelle si nécessaire, puis écrit le type « numérique » ou « textuel »
         
         Args:
             caracteristiques: Liste des caractéristiques
@@ -253,6 +253,8 @@ class CaracterisationProduitGenerator:
             if not unite or not re.match(r'.*num.*', type_carac, re.IGNORECASE):
                 if not re.match(r'.*text.*', type_carac, re.IGNORECASE):
                     carac_copy['type'] = 'Textuelle'
+            # Mots du prompt (« numérique » / « textuel ») au lieu de Numerique / Textuelle de l'API
+            carac_copy['type'] = 'numérique' if re.match(r'.*num.*', carac_copy['type'], re.IGNORECASE) else 'textuel'
             
             # Nettoyer les valeurs
             if 'valeurs' in carac_copy and carac_copy['valeurs']:
@@ -277,6 +279,9 @@ class CaracterisationProduitGenerator:
     ) -> Dict[str, Any]:
         """
         Vérifie et corrige les IDs de caractéristiques incohérents
+        Format court : le LLM ne renvoie plus le nom (repris du jeu à la conversion), la
+        réparation par le nom ne sert plus qu'à l'ancien format ; un ID absent du jeu est
+        écarté par _convertir_format_court.
         
         Args:
             jeu_carac: Dictionnaire des caractéristiques {id: carac}
@@ -343,6 +348,128 @@ class CaracterisationProduitGenerator:
             ):
                 cleaned.append(item)
         return cleaned
+
+    def _normaliser_valeur_numerique(
+        self,
+        valeur: Any,
+        unite_jeu: str,
+        unite_llm: str = ""
+    ) -> Optional[Tuple[str, str]]:
+        """
+        Valeur « v » du format court nettoyée, avec son unité : celle écrite par le LLM malgré
+        la consigne du prompt (clé « u » / « unite » ou texte en fin de valeur), sinon celle du
+        jeu. Formats gardés « X », « Min-Max », « Val1, Val2 », « > X », « < X » (lus par
+        _carac_normaliser_valeur_numerique, api/v2/caracterisation.php). Une liste devient
+        « Val1, Val2 ». None si aucun chiffre.
+        """
+        if isinstance(valeur, list):
+            valeur = ", ".join(str(v) for v in valeur if v is not None and not isinstance(v, bool))
+        if valeur is None or isinstance(valeur, bool):
+            return None
+        texte = str(valeur).strip()
+        if not re.search(r'\d', texte):
+            return None
+
+        unite_ecrite = ""
+        fin = re.search(r'\d([^\d]*)$', texte)
+        if fin and re.search(r'[^\W\d_]|[%°µ²³]', fin.group(1)):
+            unite_ecrite = fin.group(1).strip(" .")
+        # Unité retirée partout, y compris entre deux valeurs (« 10 mm, 20 mm »)
+        texte = re.sub(r'[^\W\d_]+|[%°µ²³]', ' ', texte)
+        texte = texte.replace('≥', '>=').replace('≤', '<=')
+        texte = re.sub(r'(\d),(\d)', r'\1.\2', texte)            # « 2,5 » ; « 2, 5 » reste une liste
+        texte = re.sub(r'\.(?!\d)', ' ', texte)                   # « 1500. », « env. 40 »
+        texte = re.sub(r'(?<!\d)\.(?=\d)', '0.', texte)           # « .5 » -> « 0.5 »
+        texte = re.sub(r'(?<=\d) (?=\d{3}(?!\d))', '', texte)     # « 10 000 »
+        texte = re.sub(r'\s*-\s*(?=\d)', '-', texte)
+        texte = re.sub(r'\s*[,;]\s*', ', ', texte)
+        texte = re.sub(r'^\s*(>=|<=|>|<)\s*', r'\1 ', texte)
+        texte = re.sub(r'\s+', ' ', texte).strip(" ,")
+        texte = re.sub(
+            r'\d+\.\d+',
+            lambda m: f"{round(float(m.group(0)), 2):.2f}".rstrip('0').rstrip('.'),
+            texte
+        )
+        if not re.search(r'\d', texte):
+            return None
+
+        unite = str(unite_llm or "").strip() or unite_ecrite or (unite_jeu or "")
+        return texte, unite
+
+    def _convertir_format_court(
+        self,
+        produit_caract: Any,
+        jeu_carac_dict: Dict[Any, Dict]
+    ) -> Any:
+        """
+        Format court du prompt ({"c", "i", "v", "n"}) -> format attendu par les vérifications et
+        par caracterisation/*/save. Nom et libellé repris du jeu ; un objet par id de « i ».
+        Un objet au format long (id_caracteristique) passe tel quel : le prompt change en base
+        indépendamment du déploiement du service. Écartés (journal) : « c » absent du jeu, id de
+        « i » hors des valeurs de « c », clé contraire au type, objet sans valeur. Une seule
+        ligne par caractéristique et valeur sur toute la réponse ; en numérique, la première.
+        """
+        if not isinstance(produit_caract, list):
+            return produit_caract
+
+        resultat = []
+        textuels_vus = set()     # (id_caracteristique, id_valeur ou « n: » + nouvelle valeur)
+        numeriques_vus = set()
+        for item in produit_caract:
+            if not isinstance(item, dict) or "c" not in item:
+                resultat.append(item)
+                continue
+
+            c = item.get("c")
+            if isinstance(c, float) and c.is_integer():
+                c = int(c)
+            id_carac = str(c).strip()
+            carac = jeu_carac_dict.get(id_carac)
+            if carac is None:
+                self._log(f"[FORMAT] caractéristique {id_carac} absente du jeu : écartée")
+                continue
+            base = {"id_caracteristique": id_carac, "nom-caracteristique": carac.get("nom", "")}
+
+            if re.match(r'.*text.*', str(carac.get("type", "")), re.IGNORECASE):
+                if "v" in item:
+                    self._log(f"[FORMAT] {id_carac} textuelle : « v » ignorée")
+                libelles = {str(v.get("id_valeur")): v.get("valeur") for v in (carac.get("valeurs") or [])}
+                ids = item.get("i")
+                ids = [] if ids is None else (ids if isinstance(ids, list) else [ids])
+                for id_valeur in ids:
+                    id_valeur = str(id_valeur).strip()
+                    if id_valeur not in libelles:
+                        self._log(f"[FORMAT] {id_carac} : valeur {id_valeur} absente du jeu, écartée")
+                        continue
+                    if (id_carac, id_valeur) in textuels_vus:
+                        continue
+                    textuels_vus.add((id_carac, id_valeur))
+                    resultat.append({**base, "id_valeur": id_valeur, "valeur": libelles[id_valeur]})
+                nouvelle = item.get("n")
+                if isinstance(nouvelle, str) and nouvelle.strip():
+                    cle = (id_carac, "n:" + self._normalize_for_comparison(nouvelle))
+                    if cle not in textuels_vus:
+                        textuels_vus.add(cle)
+                        resultat.append({**base, "new-value": nouvelle.strip()})
+                elif not ids:
+                    self._log(f"[FORMAT] {id_carac} textuelle sans « i » ni « n » : écartée")
+                continue
+
+            if "i" in item or "n" in item:
+                self._log(f"[FORMAT] {id_carac} numérique avec « i » ou « n » : écartée")
+                continue
+            if id_carac in numeriques_vus:
+                self._log(f"[FORMAT] {id_carac} numérique en double : valeur écartée")
+                continue
+            valeur = self._normaliser_valeur_numerique(
+                item.get("v"), carac.get("unite") or "", item.get("u") or item.get("unite") or "")
+            if valeur is None:
+                self._log(f"[FORMAT] {id_carac} numérique sans chiffre : écartée")
+                continue
+            numeriques_vus.add(id_carac)
+            resultat.append({**base, "valeur": valeur[0], "unite": valeur[1]})
+
+        return resultat
 
     def _construire_prompt(
         self,
@@ -462,6 +589,8 @@ class CaracterisationProduitGenerator:
         # Extraire le JSON
         response_text = result.get("content", "").strip()
         self._log(f"Réponse LLM: {response_text}...")
+        # Retour complet de DeepSeek : reasoning_content (mode thinking) et détail de usage, absents de content
+        self._log(f"Réponse DeepSeek complète: {response_obj.model_dump_json() if hasattr(response_obj, 'model_dump_json') else response_obj}")
         
         return self._analyser_reponse(response_text)
 
@@ -702,13 +831,18 @@ class CaracterisationProduitGenerator:
         id_categorie: str
     ) -> List[Dict[str, Any]]:
         """
-        Post-traitement d'une caractérisation produit, sans appel LLM : retire les
-        valeurs nulles, corrige les IDs incohérents et vérifie les valeurs textuelles
-        (caracteristique/new-value/get appelé au plus une fois).
+        Post-traitement d'une caractérisation produit, sans appel LLM : convertit le format
+        court du prompt, retire les valeurs nulles, corrige les IDs incohérents et vérifie les
+        valeurs textuelles (caracteristique/new-value/get appelé au plus une fois).
+        Perdu avec le format court (prompt 100 du 17/12/2026) : la preuve littérale (colonnes
+        preuve_litterale_cpb / _cpi vides), la réparation d'un ID par le nom et la justification
+        d'« État du matériel ».
 
         Returns:
             Liste des caractéristiques corrigée
         """
+        produit_caract = self._convertir_format_court(produit_caract, jeu_carac_dict)
+
         # Nettoyer les valeurs nulles
         produit_caract = self._clean_null_values(produit_caract)
 
