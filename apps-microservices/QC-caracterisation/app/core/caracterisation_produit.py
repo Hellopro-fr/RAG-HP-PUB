@@ -3,6 +3,7 @@ import logging
 import asyncio
 import re
 import contextvars
+import uuid
 from typing import Dict, List, Any, Optional, Tuple
 
 from app.core.api_client import HelloProAPIClient, DeepSeek
@@ -38,6 +39,7 @@ class CaracterisationProduitGenerator:
 
     # ID process
     ID_PROCESS = "30"
+    ID_PROCESS_TEST = "9"  # Ponctuel : test du prompt sur les produits de test (source=test)
     
     # ContextVar pour identifier le produit en cours dans chaque tâche async
     _current_product_id = contextvars.ContextVar('current_product_id', default=None)
@@ -533,11 +535,16 @@ class CaracterisationProduitGenerator:
         titre_produit: str,
         description_produit: str,
         caracteristiques_for_llm: List[Dict[str, Any]],
-        description_categorie: str
+        description_categorie: str,
+        retour_test: Optional[Dict[str, Any]] = None
     ) -> Optional[List[Dict[str, Any]]]:
         """
         Caractérise un produit via le LLM
         
+        Args:
+            retour_test: test du prompt (source=test) : reçoit reasoning_content et usage de DeepSeek ;
+                le suivi LLM part alors en process 9 (ID_PROCESS_TEST)
+
         Returns:
             Liste des caractéristiques du produit ou None si erreur
         """
@@ -574,7 +581,7 @@ class CaracterisationProduitGenerator:
                 input_token=response_obj.usage.prompt_tokens,
                 output_token=response_obj.usage.completion_tokens,
                 cache_hit_token=getattr(response_obj.usage, "prompt_cache_hit_tokens", 0) or 0,
-                id_process=self.ID_PROCESS,
+                id_process=self.ID_PROCESS if retour_test is None else self.ID_PROCESS_TEST,
                 origine="qc-caracterisation",
                 etat=1 if "code" not in result else 2,
                 retour_erreur=str(result.get("error", "")) if "code" in result else "",
@@ -586,6 +593,11 @@ class CaracterisationProduitGenerator:
             self._log(f"ERREUR API: {result}")
             raise Exception(f"Erreur API DeepSeek: {result.get('error')}")
         
+        if retour_test is not None:
+            retour_test["reasoning_content"] = getattr(response_obj.choices[0].message, "reasoning_content", None)
+            # exclude_unset : usage tel que DeepSeek le renvoie, sans les champs OpenAI absents (à None)
+            retour_test["usage"] = response_obj.usage.model_dump(exclude_unset=True)
+
         # Extraire le JSON
         response_text = result.get("content", "").strip()
         self._log(f"Réponse LLM: {response_text}...")
@@ -901,8 +913,9 @@ class CaracterisationProduitGenerator:
         description_categorie: str,
         caracteristiques_for_llm: List[Dict[str, Any]],
         jeu_carac_dict: Dict[Any, Dict],
-        field_produit: str = "produit"
-    ) -> bool:
+        field_produit: str = "produit",
+        test: bool = False
+    ) -> Any:
         """
         Traite un seul produit (caractérisation + repasse + vérification + sauvegarde).
         Utilisé pour le traitement parallèle par batch.
@@ -915,9 +928,10 @@ class CaracterisationProduitGenerator:
             description_categorie: Description de la catégorie
             caracteristiques_for_llm: Caractéristiques formatées pour le LLM
             jeu_carac_dict: Dictionnaire des caractéristiques {id: carac}
+            test: test du prompt (source=test) : rien n'est enregistré en base
             
         Returns:
-            True si le produit a été traité avec succès
+            True si le produit a été traité avec succès ; en test, le résultat du produit pour le JSON du lot
         """
         async with semaphore:
             id_produit = str(produit.get("id_produit", ""))
@@ -931,6 +945,7 @@ class CaracterisationProduitGenerator:
                 self._log(f"\n--- Produit: {id_produit} {titre_produit}---")
                 
                 # Étape 1: Caractérisation initiale
+                retour_test = {} if test else None
                 produit_caract = await self.caracterise_produit(
                     id_categorie,
                     nom_rubrique,
@@ -938,7 +953,8 @@ class CaracterisationProduitGenerator:
                     titre_produit,
                     description_produit,
                     caracteristiques_for_llm,
-                    description_categorie
+                    description_categorie,
+                    retour_test=retour_test
                 )
                 
                 if produit_caract is None:
@@ -948,6 +964,10 @@ class CaracterisationProduitGenerator:
                 # Nettoyage et vérifications sans LLM (valeurs nulles, IDs, valeurs textuelles)
                 produit_caract = await self._post_traiter(produit_caract, jeu_carac_dict, id_categorie)
                 
+                if test:
+                    self._log(f"✅ Test : {len(produit_caract) if produit_caract else 0} caractéristiques, non enregistrées")
+                    return {"id_produit": id_produit, "statut": "ok", "caracterisation": produit_caract, **retour_test}
+
                 # Sauvegarder le résultat
                 res_carac_produit = await self.api_client.post(
                     "caracterisation",
@@ -1281,14 +1301,22 @@ class CaracterisationProduitGenerator:
 
     async def generate_all_caracterisations_bo(
         self,
-        request: RequestProcessus
+        request: RequestProcessus,
+        source: str = "bo"
     ) -> CaracterisationProduitResult:
         """
         Caractérisation des produits BO (source produit_front) — INDÉPENDANTE du step 7.
         Étape PSI 15 (ETAPE_BO). Endpoints dédiés produits_bo / produit_bo
         (tables _cpb / _cvpb / _hcpb). Aucune publication aval.
+
+        source="test" : test du prompt sur les produits de test de l'API v2, jeu complet, sans process PSI ni
+        écriture en base ; résultats en JSON par caracterisation/produit_bo_test_prompt, suivi LLM en process 9.
+        Un produit en erreur y est gardé et le test continue (une relance refairait tous les appels).
         """
         id_categorie = request.id_categorie
+        test = source == "test"
+        # Avec test : produits de test de l'API v2, mails d'erreur sans mise à jour du statut PSI
+        param_test = {"test": 1} if test else {}
 
         # Infos catégorie
         category_info = await self.api_client.post(
@@ -1298,21 +1326,21 @@ class CaracterisationProduitGenerator:
             await self.api_client.post(
                 "caracterisation", "mail", "error",
                 {"id_categorie": id_categorie, "etape": self.ETAPE_BO,
-                 "error_message": f"Catégorie {id_categorie} non trouvée", "tracking_file": self.tracking_file}
+                 "error_message": f"Catégorie {id_categorie} non trouvée", "tracking_file": self.tracking_file, **param_test}
             )
             raise ValueError(f"Catégorie {id_categorie} non trouvée")
 
         nom_rubrique = category_info.get("nom_rubrique", "")
         description_categorie = category_info.get("description", "")
 
-        self.tracking_file = utils.get_tracking_filepath(id_categorie, prefix="caracterisation_bo")
+        self.tracking_file = utils.get_tracking_filepath(id_categorie, prefix="caracterisation_bo_test" if test else "caracterisation_bo")
 
         if utils.check_stopper(id_categorie):
             self._log("ARRÊT MANUEL DÉTECTÉ")
             await self.api_client.post(
                 "caracterisation", "mail", "error",
                 {"id_categorie": id_categorie, "etape": self.ETAPE_BO,
-                 "error_message": "Le processus a été arrêté manuellement", "tracking_file": self.tracking_file}
+                 "error_message": "Le processus a été arrêté manuellement", "tracking_file": self.tracking_file, **param_test}
             )
             raise Exception("Processus arrêté manuellement")
 
@@ -1324,14 +1352,14 @@ class CaracterisationProduitGenerator:
 
         await self._load_prompts(id_categorie)
 
-        # Process (étape 15, source=bo)
-        process_data = await self.api_client.post(
+        # Process (étape 15, source=bo) ; aucun en test : les produits de test sont tous refaits
+        process_data = {} if test else await self.api_client.post(
             "caracterisation", "process", "get",
             {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo"}
         ) or {}
 
         can_start = process_data.get("can_start", False)
-        if not can_start:
+        if not can_start and not test:
             self._log("Processus BO peut pas commencer (jeu de caractéristique manquant ?)")
             await self.api_client.post(
                 "caracterisation", "mail", "error",
@@ -1340,7 +1368,7 @@ class CaracterisationProduitGenerator:
             )
             raise Exception("Processus BO peut pas commencer")
 
-        if request.is_reset:
+        if request.is_reset and not test:
             self._log("RESET DU PROCESSUS BO")
             await self.api_client.post(
                 "caracterisation", "process", "reset",
@@ -1354,7 +1382,7 @@ class CaracterisationProduitGenerator:
         # Produits BO à caractériser (source produit_front)
         produits = await self.api_client.post(
             "caracterisation", "produits_bo", "get",
-            {"id_categorie": id_categorie, "source": "bo"}
+            {"id_categorie": id_categorie, "source": "bo", **param_test}
         )
         if not produits:
             self._log("Aucun produit BO à caractériser")
@@ -1367,6 +1395,7 @@ class CaracterisationProduitGenerator:
 
         processed_count = 0
         error_count = 0
+        resultats_test = []
         if "done" not in process_data:
             process_data["done"] = []
 
@@ -1401,7 +1430,8 @@ class CaracterisationProduitGenerator:
                     description_categorie=description_categorie,
                     caracteristiques_for_llm=caracteristiques_for_llm,
                     jeu_carac_dict=jeu_carac_dict,
-                    field_produit="produit_bo"
+                    field_produit="produit_bo",
+                    test=test
                 )
                 for produit in batch
             ]
@@ -1416,12 +1446,19 @@ class CaracterisationProduitGenerator:
                     error_count += 1
                     batch_errors.append((id_produit, result))
                     self._log(f"[CAT-{id_categorie}] ❌ Produit BO {id_produit} en erreur: {str(result)}")
+                    if test:
+                        resultats_test.append({"id_produit": id_produit, "statut": "erreur", "erreur": str(result), "caracterisation": []})
                 else:
                     process_data["done"].append(id_produit)
                     processed_count += 1
                     batch_processed += 1
+                    if test:
+                        resultats_test.append(result)
 
             self._log(f"Batch BO {batch_num} terminé: {batch_processed} OK, {len(batch_errors)} erreurs")
+
+            if test:
+                continue
 
             await self.api_client.post(
                 "caracterisation", "process", "update",
@@ -1436,6 +1473,28 @@ class CaracterisationProduitGenerator:
                      "error_message": error_summary, "tracking_file": self.tracking_file}
                 )
                 raise Exception(f"ERREUR batch BO {batch_num}: {error_summary}")
+
+        # Test : un JSON par catégorie et par lot sur le BO (id_lot au format lot-AAAAMMJJ-HHMMSS-xxxxxx), pas de mail de succès
+        if test:
+            id_lot = f"lot-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}"
+            reponse = await self.api_client.post(
+                "caracterisation", "produit_bo_test_prompt", "save",
+                {"id_categorie": id_categorie, "id_lot": id_lot, "modele": self.DEEPSEEK_MODEL, "produits": resultats_test}
+            )
+            erreurs_test = [f"Produit {p['id_produit']}: {p['erreur']}" for p in resultats_test if p["statut"] != "ok"]
+            if not (isinstance(reponse, dict) and reponse.get("ok")):
+                erreurs_test.append(f"résultats du lot {id_lot} non enregistrés sur le BO")
+            if erreurs_test:
+                await self.api_client.post(
+                    "caracterisation", "mail", "error",
+                    {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "error_message": "[TEST PROMPT] " + "; ".join(erreurs_test),
+                     "tracking_file": self.tracking_file, **param_test}
+                )
+            self._log(f"TEST DU PROMPT TERMINÉ : lot {id_lot}, {processed_count} OK, {error_count} erreurs")
+            return CaracterisationProduitResult(
+                id_categorie=id_categorie, nom_rubrique=nom_rubrique,
+                total_processed=processed_count, status="completed"
+            )
 
         self._log("\n" + "=" * 50)
         self._log("CARACTÉRISATION BO TERMINÉE")
