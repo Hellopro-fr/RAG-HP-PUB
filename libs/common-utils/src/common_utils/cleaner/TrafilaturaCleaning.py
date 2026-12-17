@@ -35,6 +35,15 @@ def _md_safe(source, **kwargs) -> str:
         return ""
 
 
+_LINK_TARGET = re.compile(r'\]\([^)]*\)')
+
+
+def _line_key(line: str) -> str:
+    """Key comparing a line with the lines of other pages: lowercase, collapsed
+    whitespace, markdown link targets ignored. "" for a blank line."""
+    return re.sub(r'\s+', ' ', _LINK_TARGET.sub(']', line)).strip().lower()
+
+
 class TrafilaturaHp:
     def __init__(self, info: BaseTrafilatura, **kwargs):
         object.__setattr__(self, '_initializing', True)
@@ -50,6 +59,11 @@ class TrafilaturaHp:
 
         object.__setattr__(
             self, 'sizes', [10, 25, 50, 100, 150, 200, 300, 500, 750, 1000])
+
+        # Callable: line keys of the page -> those repeated across its site. Given by the
+        # caller, which knows the other pages. None: nothing to compare the page with.
+        object.__setattr__(self, 'find_repeated_lines',
+                           kwargs.get("find_repeated_lines"))
 
         object.__setattr__(self, '_initializing', False)
 
@@ -170,16 +184,22 @@ class TrafilaturaHp:
 
         return content, soup
 
-    def _postprocess_content(self, content: str, soup: BeautifulSoup) -> str:
+    def _postprocess_content(self, content: str, soup: BeautifulSoup,
+                             repeated_lines: set[str] = frozenset()) -> str:
         """
         Post-processes the extracted content:
         1. Extracts article content (product info) if found.
         2. Deduplicates content.
+
+        repeated_lines: keys of the site lines to drop from the article as well.
+        Only pages without <main> give them; the other callers get the article as is.
         """
         final_content = content
         url = self.info.get("url", "")
 
         article_content = self.extract_article(soup)
+        if article_content and repeated_lines:
+            article_content = self._drop_lines(article_content, repeated_lines)
         if article_content:
             logging.info(f"[{url}] - Extraction article détectée.")
             final_content = article_content + "\n" + final_content
@@ -218,6 +238,12 @@ class TrafilaturaHp:
                 final_content = _md_safe(main_element,
                                          heading_style="ATX", escape_html=False)
         else:
+            final_content = self._extract_without_main(content, soup)
+            if final_content:
+                logging.info(
+                    f"[{url}] - Pas de <main> détecté. Taille contenu final Boilerpy3: {len(final_content)} chars.")
+                return final_content
+
             logging.info(
                 f"[{url}] - Pas de <main> détecté. Utilisation de la méthode Trafilatura multi-pass.")
 
@@ -284,6 +310,55 @@ class TrafilaturaHp:
         logging.info(
             f"[{url}] - Taille contenu final Trafilatura: {len(final_content)} chars.")
         return final_content
+
+    def line_keys(self) -> set[str]:
+        """Line keys of the whole page, to compare other pages of its site with it."""
+        content, soup = self._preprocess_html(self.info.get("content", ""))
+        if not content:
+            return set()
+        return self._line_keys(self._boilerpy3_markdown(content), soup)
+
+    def _line_keys(self, text: str, soup: BeautifulSoup) -> set[str]:
+        # The product article is converted apart from Boilerpy3's text, so its lines are
+        # written differently ("### [Silo](/p1)" / "### Silo"): both forms are compared.
+        lines = text.splitlines() + (self.extract_article(soup) or "").splitlines()
+        return {key for key in map(_line_key, lines) if key}
+
+    @staticmethod
+    def _drop_lines(text: str, keys: set[str]) -> str:
+        return "\n".join(line for line in text.splitlines() if _line_key(line) not in keys).strip()
+
+    def _extract_without_main(self, content: str, soup: BeautifulSoup) -> str:
+        """
+        Page without <main>: all its text (Boilerpy3), minus the lines repeated across
+        its site (menus, footer, cookie banner). Returns "" if Boilerpy3 finds nothing.
+        """
+        text = self._boilerpy3_markdown(content).strip()
+        if not text:
+            return ""
+
+        repeated_lines = set()
+        if self.find_repeated_lines:
+            repeated_lines = self.find_repeated_lines(self._line_keys(text, soup))
+
+        kept = self._drop_lines(text, repeated_lines)
+        if not kept:
+            # Every line is repeated: keep the page whole rather than nothing.
+            kept, repeated_lines = text, set()
+
+        # After the removal: _postprocess_content() may put the whole text on one line.
+        return self._postprocess_content(kept, soup, repeated_lines)
+
+    def _boilerpy3_markdown(self, content: str) -> str:
+        """All the text of a pre-processed page, as markdown. "" if Boilerpy3 fails."""
+        try:
+            from boilerpy3 import extractors as BoilerpyExtractor
+            marked_html = BoilerpyExtractor.KeepEverythingExtractor().get_marked_html(content)
+        except Exception as e:
+            logging.error(
+                f"[{self.info.get('url', '')}] - Error in boilerpy3 extraction: {e}")
+            return ""
+        return _md_safe(marked_html, heading_style="ATX", escape_html=False)
 
     def dedoublonnage(self, text: str, min_occurrences: int = 2) -> str:
         try:
