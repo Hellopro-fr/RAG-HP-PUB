@@ -124,7 +124,7 @@ class ConsumerBO:
                 generator = CaracterisationProduitGenerator(api_client)
 
                 try:
-                    result = await generator.generate_all_caracterisations_bo(request)
+                    result = await generator.generate_all_caracterisations_bo(request, source=source)
                     if generator.tracking_file:
                         logger.info(f"[CAT-{id_categorie}] 📁 Tracking BO: {generator.tracking_file}")
                 finally:
