@@ -238,7 +238,8 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y gets no run tar when that
   archive takes the pending-local route with an older tar or the GCS-fallback route: A780 Minor 9 no longer adopts
   `crawls/{crawl_id}.tar.gz` of an earlier generation as Y's run tar), then
-  `POST /start` with `dropdata` (the guard passes; Y's dataset is lost with no faithful tar). Run X stays without a
+  `POST /start` with `dropdata`: the guard passes only if Y's archive took the fresh route (Y has its own run tar);
+  after the pending-local or GCS-fallback route Y is `missing` and that start answers 409 again. Run X stays without a
   run tar: a pointer `(crawl, X)` answers 404 `run_inconnu` (A780 U3c: the download daemon tags a missing object `NOT_FOUND:`). Admissible only before P4, while no BO pointer exists.
 - `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
   `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
