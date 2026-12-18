@@ -110,6 +110,19 @@ process_move_requests() {
     done
 }
 
+# A780 U3c : ligne du marqueur .error après un `gcloud storage cp` en échec. Objet absent
+# (`gcloud storage ls` en échec, même classement que process_move_requests ci-dessus)
+# => préfixe NOT_FOUND:, lu par crawler_manager.py (GCS_OBJECT_MISSING_PREFIX) : un tar de
+# run absent rend 404 run_inconnu au lieu de 502. Autre échec : ligne d'avant, inchangée.
+download_error_line() {
+    local source_url="$1"
+    if gcloud storage ls "$source_url" >/dev/null 2>&1; then
+        echo "Download failed from $source_url at $(date)"
+    else
+        echo "NOT_FOUND: $source_url is absent from GCS at $(date)"
+    fi
+}
+
 # Test hook: source the script with --source-functions-only to import functions
 # without entering the daemon loop.
 if [ "${1:-}" = "--source-functions-only" ]; then
@@ -180,7 +193,7 @@ while true; do
             echo "ERROR: Download failed for $crawl_id."
 
             # Write error marker so the service doesn't wait forever
-            echo "Download failed from $source_url at $(date)" > "$error_marker"
+            download_error_line "$source_url" > "$error_marker"
             rm "$request_file"
         fi
     done

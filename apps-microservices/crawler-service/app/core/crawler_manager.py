@@ -74,6 +74,20 @@ class HtmlLookupError(Exception):
         super().__init__(code)
         self.code = code
 
+
+# A780 U3c : préfixe que tools/download_daemon.sh (download_error_line) écrit en tête du
+# marqueur .error quand l'objet est absent de GCS. Même littéral des deux côtés (test).
+GCS_OBJECT_MISSING_PREFIX = "NOT_FOUND:"
+
+
+class GcsObjectMissingError(HTTPException):
+    """A780 U3c : objet absent de GCS (le démon a classé l'échec du cp comme absence).
+    Reste un 502 pour tous les appelants existants de _retrieve_from_gcs_daemon() ;
+    seule resolve_run_dataset_dir() le traduit en HtmlLookupError("run_inconnu")."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+
 # Replica identity for ownership-safe Redis locks. Generated once per process.
 # Used by stash/unstash to avoid clobbering a new acquirer's lock after TTL expiry.
 import socket as _socket
@@ -1963,9 +1977,13 @@ class CrawlerManager:
                     os.remove(error_path)
                 except OSError:
                     pass
+                detail = f"GCS download failed for '{crawl_id}': {error_msg}"
+                if error_msg.startswith(GCS_OBJECT_MISSING_PREFIX):
+                    # A780 U3c : objet absent (pas une panne) ; toujours 502 hors lecture par run.
+                    raise GcsObjectMissingError(detail)
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"GCS download failed for '{crawl_id}': {error_msg}"
+                    detail=detail
                 )
 
             # Check for success
@@ -2256,9 +2274,11 @@ class CrawlerManager:
         sinon GCS par le démon, retiré après usage), extrait UNE fois sous
         DOWNLOAD_RESULTS_PATH/html_runs/ (marqueur .complete).
         Lève HtmlLookupError(run_inconnu | donnees_introuvables | crawl_inconnu) ;
-        run_inconnu = run inconnu du blob Redis seulement (forme, ou postérieur au courant) ;
+        run_inconnu = forme invalide, run postérieur au courant, ou tar du run absent
+        (ni copie locale, ni objet GCS : marqueur NOT_FOUND du démon, A780 U3c), aussi
+        quand le blob n'a pas de run_id (Minor 15) ;
         409 si un autre appelant extrait ; 502/503/504 comme la voie GCS existante
-        (un tar absent de GCS rend 502 : le démon ne distingue pas absent et échec)."""
+        (panne de téléchargement : 502 ; démon arrêté : 504)."""
         crawl_id = job_info["crawl_id"]
         if not run_id or not HTML_RUN_ID_RE.match(run_id):
             raise HtmlLookupError("run_inconnu")
@@ -2285,7 +2305,11 @@ class CrawlerManager:
             try:
                 if not os.path.isfile(marker):
                     # A780 task 6: pending local copy first, else GCS through the daemon.
-                    archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
+                    try:
+                        archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
+                    except GcsObjectMissingError:
+                        # A780 U3c / Minor 15 : tar du run absent de GCS (blob avec ou sans run_id).
+                        raise HtmlLookupError("run_inconnu") from None
                     await self._extract_run_tar(archive_tar, cache_dir, run_id)
                     # Minor 11 : le balayage (rmtree de milliers de fichiers) quitte la boucle d'événements.
                     await anyio.to_thread.run_sync(self._sweep_html_run_cache, cache_dir)
