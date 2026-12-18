@@ -217,7 +217,9 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `{crawl_id}__run__{run_id}.tar.gz` in `ARCHIVES_SHARED_PATH`: a byte copy of the tar of that run, written
   through `.staging/` then renamed (`_publish_run_archive`), recorded as `run_archive` on the blob. Sources: the
   fresh tar (copied BEFORE `{crawl_id}.tar.gz` is published; a failed copy aborts the archive with 500, nothing
-  published), the pending local tar, the GCS fallback tar (`already_in_gcs`), and the stash tar of a `finished`
+  published), the pending local tar only when its mtime is not older than the run start encoded in `run_id`
+  (A780 Minor 9: an older pending tar, and the GCS fallback tar of `already_in_gcs`, are never adopted as the run
+  tar; log `RUN_ARCHIVE_NOT_ADOPTED … source=pending_local|gcs`), and the stash tar of a `finished`
   crawl (archiving a stashed crawl is a GCS move, no re-tar). The upload daemon sends it to `crawls/` unchanged
   (`*.tar.gz`, `tools/upload_daemon.sh`). No other run ever writes that name; the same run may replace it.
 - Read back: `retrieve_run_archive(crawl_id, run_id)` returns the pending local copy, else
@@ -233,9 +235,9 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
   `POST /archive/{crawl_id}` (409 already archived). NO faithful lever exists. The nearest one (no code override) only
   lifts the guard: `POST /start` WITHOUT `dropdata`
-  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y's run tar is published, but as a
-  copy of `crawls/{crawl_id}.tar.gz`, the tar of an earlier generation: pending-local and GCS-fallback routes, no
-  `gcs_tar_stale` without `dropdata`; Minor 9, deferred before P4), then
+  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y gets no run tar when that
+  archive takes the pending-local route with an older tar or the GCS-fallback route: A780 Minor 9 no longer adopts
+  `crawls/{crawl_id}.tar.gz` of an earlier generation as Y's run tar), then
   `POST /start` with `dropdata` (the guard passes; Y's dataset is lost with no faithful tar). Run X stays without a
   run tar: a pointer `(crawl, X)` answers 404 `run_inconnu` (A780 U3c: the download daemon tags a missing object `NOT_FOUND:`). Admissible only before P4, while no BO pointer exists.
 - `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
@@ -445,6 +447,11 @@ Success and stop webhooks carry a single shared `terminal_webhook_request_id`
 force-finish stop(`finished`) after a natural success therefore carries the SAME id
 and dedupes. The stop webhook reaches BO's *success* branch (it sends no
 `crawl_id`+`exit_code`), which is why it shares the success id.
+
+`_persist_terminal_webhook_request_id` re-reads the blob and takes or writes its id only when the blob carries the
+same `run_id` as the caller's copy (two absent `run_id` count as the same run); a blob of another run (relaunch of
+the same `crawl_id`) keeps its own id, the copy's id (or a new one) is sent, log `TERMINAL_RID_NOT_PERSISTED`
+(A780 M-r2-1).
 
 Every sender persists `job_info` via `cache_service.set_json` before sending so a
 replay reuses the same id. BO dedupes via `is_duplicate_crawler_webhook(request_id, 'success')`
