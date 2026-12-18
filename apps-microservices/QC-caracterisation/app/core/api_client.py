@@ -214,13 +214,16 @@ class DeepSeek:
     DEFAULT_MAX_RETRIES = 5
     RETRY_WAIT_SECONDS = 2
 
-    def __init__(self, temperature=0.1, config=None, max_retries: Optional[int] = None):
+    def __init__(self, temperature=0.1, config=None, max_retries: Optional[int] = None,
+                 extra_body: Optional[Dict[str, Any]] = None):
+        """extra_body : paramètres DeepSeek hors SDK OpenAI, ex. {"thinking": {"type": "disabled"}} (réflexion coupée)."""
         config = config or {}
         self.API_KEY = config.get("api_key", settings.DEEPSEEK_API_KEY)
         self.BASE_URL = "https://api.deepseek.com"
         self.MODEL = "deepseek-v4-pro"
         self.TEMPERATURE = temperature
         self.max_retries = max_retries if max_retries is not None else self.DEFAULT_MAX_RETRIES
+        self.extra_body = extra_body
         self.client = OpenAI(api_key=self.API_KEY, base_url=self.BASE_URL)
         self.async_client = AsyncOpenAI(api_key=self.API_KEY, base_url=self.BASE_URL)
 
@@ -235,6 +238,7 @@ class DeepSeek:
                 ],
                 temperature=self.TEMPERATURE,
                 stream=True,
+                extra_body=self.extra_body,
             )
 
         response = None
@@ -261,6 +265,7 @@ class DeepSeek:
                             {"role": "user", "content": message},
                         ],
                         temperature=self.TEMPERATURE,
+                        extra_body=self.extra_body,
                     )
 
                     content = (

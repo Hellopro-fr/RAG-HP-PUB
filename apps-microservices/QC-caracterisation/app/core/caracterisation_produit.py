@@ -543,7 +543,7 @@ class CaracterisationProduitGenerator:
         
         Args:
             retour_test: test du prompt (source=test) : reçoit reasoning_content et usage de DeepSeek ;
-                le suivi LLM part alors en process 9 (ID_PROCESS_TEST)
+                la réflexion est alors désactivée et le suivi LLM part en process 9 (ID_PROCESS_TEST)
 
         Returns:
             Liste des caractéristiques du produit ou None si erreur
@@ -569,7 +569,9 @@ class CaracterisationProduitGenerator:
         
         # Appeler le LLM DeepSeek
         temperature = prompt_config.get("temperature") or 0.1
-        deepseek = DeepSeek(temperature=float(temperature))
+        # Test du prompt : réflexion coupée, elle faisait 98 % des tokens de sortie facturés
+        deepseek = DeepSeek(temperature=float(temperature),
+                            extra_body={"thinking": {"type": "disabled"}} if retour_test is not None else None)
         result = await asyncio.to_thread(deepseek.chat, prompt_text)
         
         # Enregistrer l'utilisation LLM (coûts et tokens)        
