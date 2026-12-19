@@ -217,7 +217,9 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `{crawl_id}__run__{run_id}.tar.gz` in `ARCHIVES_SHARED_PATH`: a byte copy of the tar of that run, written
   through `.staging/` then renamed (`_publish_run_archive`), recorded as `run_archive` on the blob. Sources: the
   fresh tar (copied BEFORE `{crawl_id}.tar.gz` is published; a failed copy aborts the archive with 500, nothing
-  published), the pending local tar, the GCS fallback tar (`already_in_gcs`), and the stash tar of a `finished`
+  published), the pending local tar only when its mtime is not older than the run start encoded in `run_id`
+  (A780 Minor 9: an older pending tar, and the GCS fallback tar of `already_in_gcs`, are never adopted as the run
+  tar; log `RUN_ARCHIVE_NOT_ADOPTED … source=pending_local|gcs`), and the stash tar of a `finished`
   crawl (archiving a stashed crawl is a GCS move, no re-tar). The upload daemon sends it to `crawls/` unchanged
   (`*.tar.gz`, `tools/upload_daemon.sh`). No other run ever writes that name; the same run may replace it.
 - Read back: `retrieve_run_archive(crawl_id, run_id)` returns the pending local copy, else
@@ -233,11 +235,12 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `run_id` and `failed`/`stopped` runs are not checked. An `archived` blob in state `missing` cannot be lifted by
   `POST /archive/{crawl_id}` (409 already archived). NO faithful lever exists. The nearest one (no code override) only
   lifts the guard: `POST /start` WITHOUT `dropdata`
-  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y's run tar is published, but as a
-  copy of `crawls/{crawl_id}.tar.gz`, the tar of an earlier generation: pending-local and GCS-fallback routes, no
-  `gcs_tar_stale` without `dropdata`; Minor 9, deferred before P4), then
-  `POST /start` with `dropdata` (the guard passes; Y's dataset is lost with no faithful tar). Run X stays without a
-  run tar: a pointer `(crawl, X)` answers 502 (A780). Admissible only before P4, while no BO pointer exists.
+  (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y gets no run tar when that
+  archive takes the pending-local route with an older tar or the GCS-fallback route: A780 Minor 9 no longer adopts
+  `crawls/{crawl_id}.tar.gz` of an earlier generation as Y's run tar), then
+  `POST /start` with `dropdata`: the guard passes only if Y's archive took the fresh route (Y has its own run tar);
+  after the pending-local or GCS-fallback route Y is `missing` and that start answers 409 again. Run X stays without a
+  run tar: a pointer `(crawl, X)` answers 404 `run_inconnu` (A780 U3c: the download daemon tags a missing object `NOT_FOUND:`). Admissible only before P4, while no BO pointer exists.
 - `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
   `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
   before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
@@ -445,6 +448,11 @@ Success and stop webhooks carry a single shared `terminal_webhook_request_id`
 force-finish stop(`finished`) after a natural success therefore carries the SAME id
 and dedupes. The stop webhook reaches BO's *success* branch (it sends no
 `crawl_id`+`exit_code`), which is why it shares the success id.
+
+`_persist_terminal_webhook_request_id` re-reads the blob and takes or writes its id only when the blob carries the
+same `run_id` as the caller's copy (two absent `run_id` count as the same run); a blob of another run (relaunch of
+the same `crawl_id`) keeps its own id, the copy's id (or a new one) is sent, log `TERMINAL_RID_NOT_PERSISTED`
+(A780 M-r2-1).
 
 Every sender persists `job_info` via `cache_service.set_json` before sending so a
 replay reuses the same id. BO dedupes via `is_duplicate_crawler_webhook(request_id, 'success')`
@@ -1449,7 +1457,7 @@ Three routes serve page HTML to the BO. All three require `X-API-Key` (`dependen
 
 **Errors**, body `{"detail": {"error_code": <code>}}`: 404 `crawl_inconnu`, `run_inconnu`, `donnees_introuvables`, `url_absente` (GET only); 409 `extraction_en_cours` (any 409 under `/html`: extraction or unstash lock held, retry); 401 bad or missing key. The 502/503/504 of the GCS path pass through unchanged.
 
-**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts not read for 24 h are swept (each read refreshes the folder mtime; the sweep runs in a worker thread, off the event loop). Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS answers 502, not `run_inconnu` (kept for a run the Redis blob does not know): the daemon writes the same `.error` for missing and failed downloads.
+**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts not read for 24 h are swept (each read refreshes the folder mtime; the sweep runs in a worker thread, off the event loop). Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS (no pending local copy, and `gcloud storage ls` fails in the download daemon, which then writes `NOT_FOUND: …` as the `.error` line) answers `run_inconnu`, whether or not the Redis blob carries a `run_id` (A780 U3c, Minor 15); any other download failure stays 502, a stopped daemon 504. Other callers of `_retrieve_from_gcs_daemon()` still get 502 (`GcsObjectMissingError` subclasses the 502 `HTTPException`).
 
 **Served record**: `html_index.json` first, else the dataset scan (first file in `os.listdir` order). POST and the manifest use the same rule, so a page's `sha256` is the hash of the HTML POST returns. `get_single_url_html()` keeps its `None` contract; `read_current_url_html()` raises `HtmlLookupError(code)`. Tests: `tests/test_a780_html_run.py`.
 

@@ -209,7 +209,8 @@ async def test_archive_pending_local_tar_stands_as_run_tar(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_archive_gcs_fallback_tar_stands_as_run_tar(monkeypatch, tmp_path):
+async def test_archive_gcs_fallback_tar_is_not_adopted_as_run_tar(monkeypatch, tmp_path):
+    # A780 Minor 9 (tâche 10) : le tar de crawl de GCS n'est plus rangé sous le run courant.
     job = _finished_job(tmp_path, run_id=RUN_ID)
     m, archives = _archive_manager(monkeypatch, tmp_path, job)
     downloaded = tmp_path / "dl.tar.gz"
@@ -218,8 +219,8 @@ async def test_archive_gcs_fallback_tar_stands_as_run_tar(monkeypatch, tmp_path)
     result = await m.archive_crawl(job)
     assert result["archive_status"] == "already_in_gcs"
     m._retrieve_from_gcs_daemon.assert_awaited_once_with("900")
-    assert (archives / f"{RUN_NAME}.tar.gz").read_bytes() == b"gcs-crawl-tar"
-    m._record_run_archive.assert_awaited_once_with("900", RUN_ID)
+    assert not (archives / f"{RUN_NAME}.tar.gz").exists()
+    m._record_run_archive.assert_not_awaited()
 
 
 # I1 : le marqueur run_archive_pending est posé, puis relu, AVANT toute copie d'un tar par run.
@@ -250,7 +251,8 @@ def _arm_route(monkeypatch, tmp_path, route, job):
     return m, archives
 
 
-ROUTES = ["fresh", "pending_local", "gcs"]
+# A780 Minor 9 (tâche 10) : la voie gcs ne publie plus de tar par run (test_a780_html_corrections.py).
+ROUTES = ["fresh", "pending_local"]
 
 
 @pytest.mark.asyncio
@@ -314,15 +316,17 @@ async def test_marker_skipped_when_blob_absent(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_gcs_fallback_publication_failure_still_frees_the_downloaded_tar(monkeypatch, tmp_path):
-    """Minor 10 : l'OSError de la publication se propage, le tar téléchargé est libéré."""
+async def test_gcs_fallback_never_publishes_and_frees_the_downloaded_tar(monkeypatch, tmp_path):
+    """Minor 10, puis A780 Minor 9 (tâche 10) : la voie GCS ne publie plus de tar par run ;
+    le tar téléchargé est libéré et le crawl marqué archivé."""
     job = _finished_job(tmp_path, run_id=RUN_ID)
     m, archives = _arm_route(monkeypatch, tmp_path, "gcs", job)
     m._publish_run_archive = MagicMock(side_effect=OSError("disk full (test)"))
-    with pytest.raises(OSError):
-        await m.archive_crawl(job)
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "already_in_gcs"
+    m._publish_run_archive.assert_not_called()
     m.cleanup_temp_download.assert_called_once_with("900")
-    m._mark_as_archived.assert_not_awaited()
+    m._mark_as_archived.assert_awaited_once_with("900")
 
 
 @pytest.mark.asyncio

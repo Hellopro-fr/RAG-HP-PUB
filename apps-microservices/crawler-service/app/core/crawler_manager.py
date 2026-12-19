@@ -74,6 +74,20 @@ class HtmlLookupError(Exception):
         super().__init__(code)
         self.code = code
 
+
+# A780 U3c : préfixe que tools/download_daemon.sh (download_error_line) écrit en tête du
+# marqueur .error quand l'objet est absent de GCS. Même littéral des deux côtés (test).
+GCS_OBJECT_MISSING_PREFIX = "NOT_FOUND:"
+
+
+class GcsObjectMissingError(HTTPException):
+    """A780 U3c : objet absent de GCS (le démon a classé l'échec du cp comme absence).
+    Reste un 502 pour tous les appelants existants de _retrieve_from_gcs_daemon() ;
+    seule resolve_run_dataset_dir() le traduit en HtmlLookupError("run_inconnu")."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+
 # Replica identity for ownership-safe Redis locks. Generated once per process.
 # Used by stash/unstash to avoid clobbering a new acquirer's lock after TTL expiry.
 import socket as _socket
@@ -85,6 +99,15 @@ def _new_run_id(now: datetime) -> str:
 
     `now` est l'heure UTC naïve de start_crawl (datetime.utcnow())."""
     return f"{now.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+
+
+def _run_started_epoch(run_id: Optional[str]) -> Optional[float]:
+    """A780 Minor 9 : début du run (secondes epoch UTC) lu dans son run_id
+    (`YYYYMMDDTHHMMSSZ-<8 hex>`, _new_run_id) ; None si la forme est invalide."""
+    if not isinstance(run_id, str) or not HTML_RUN_ID_RE.match(run_id):
+        return None
+    started = datetime.strptime(run_id[:16], "%Y%m%dT%H%M%SZ")
+    return started.replace(tzinfo=timezone.utc).timestamp()
 
 
 def _resolve_run_id(now: datetime, is_restart: bool, carry_run_id: Optional[str],
@@ -1110,11 +1133,18 @@ class CrawlerManager:
             logger.warning(f"Could not re-read '{crawl_id}' before persisting "
                            f"terminal_webhook_request_id; sending without persisting: {e}")
             return self._get_or_create_terminal_webhook_request_id(job_info)
-        rid = ((fresh or {}).get("terminal_webhook_request_id")
+        # A780 M-r2-1 : un blob relu d'un AUTRE run (relance du même crawl_id) ne donne ni
+        # ne reçoit le request_id de ce run ; run_id égaux (deux absents compris) = même run.
+        same_run = fresh is not None and fresh.get("run_id") == job_info.get("run_id")
+        if fresh is not None and not same_run:
+            logger.warning(
+                f"TERMINAL_RID_NOT_PERSISTED crawl_id={crawl_id} "
+                f"run_id={job_info.get('run_id')} blob_run_id={fresh.get('run_id')}")
+        rid = ((fresh if same_run else {}).get("terminal_webhook_request_id")
                or job_info.get("terminal_webhook_request_id")
                or str(uuid.uuid4()))
         job_info["terminal_webhook_request_id"] = rid
-        if fresh is not None:
+        if same_run:
             fresh["terminal_webhook_request_id"] = rid
             await cache_service.set_json(job_key, fresh)
         return rid
@@ -1963,9 +1993,13 @@ class CrawlerManager:
                     os.remove(error_path)
                 except OSError:
                     pass
+                detail = f"GCS download failed for '{crawl_id}': {error_msg}"
+                if error_msg.startswith(GCS_OBJECT_MISSING_PREFIX):
+                    # A780 U3c : objet absent (pas une panne) ; toujours 502 hors lecture par run.
+                    raise GcsObjectMissingError(detail)
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"GCS download failed for '{crawl_id}': {error_msg}"
+                    detail=detail
                 )
 
             # Check for success
@@ -2256,9 +2290,11 @@ class CrawlerManager:
         sinon GCS par le démon, retiré après usage), extrait UNE fois sous
         DOWNLOAD_RESULTS_PATH/html_runs/ (marqueur .complete).
         Lève HtmlLookupError(run_inconnu | donnees_introuvables | crawl_inconnu) ;
-        run_inconnu = run inconnu du blob Redis seulement (forme, ou postérieur au courant) ;
+        run_inconnu = forme invalide, run postérieur au courant, ou tar du run absent
+        (ni copie locale, ni objet GCS : marqueur NOT_FOUND du démon, A780 U3c), aussi
+        quand le blob n'a pas de run_id (Minor 15) ;
         409 si un autre appelant extrait ; 502/503/504 comme la voie GCS existante
-        (un tar absent de GCS rend 502 : le démon ne distingue pas absent et échec)."""
+        (panne de téléchargement : 502 ; démon arrêté : 504)."""
         crawl_id = job_info["crawl_id"]
         if not run_id or not HTML_RUN_ID_RE.match(run_id):
             raise HtmlLookupError("run_inconnu")
@@ -2285,7 +2321,11 @@ class CrawlerManager:
             try:
                 if not os.path.isfile(marker):
                     # A780 task 6: pending local copy first, else GCS through the daemon.
-                    archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
+                    try:
+                        archive_tar, downloaded = await self.retrieve_run_archive(crawl_id, run_id)
+                    except GcsObjectMissingError:
+                        # A780 U3c / Minor 15 : tar du run absent de GCS (blob avec ou sans run_id).
+                        raise HtmlLookupError("run_inconnu") from None
                     await self._extract_run_tar(archive_tar, cache_dir, run_id)
                     # Minor 11 : le balayage (rmtree de milliers de fichiers) quitte la boucle d'événements.
                     await anyio.to_thread.run_sync(self._sweep_html_run_cache, cache_dir)
@@ -2341,6 +2381,17 @@ class CrawlerManager:
                 keys.setdefault(self._normalize_url_key(rec["url"]), fname)
         return keys
 
+    def _content_encodable(self, rec: dict, dataset_dir: str) -> bool:
+        """A780 Minor 12 : content encodable en UTF-8 (aucun substitut isolé). Sinon la fiche
+        est absente du manifeste ET du POST (url_absente) : plus de 500 à la sérialisation."""
+        try:
+            rec["content"].encode("utf-8")
+        except UnicodeEncodeError:
+            logger.warning(f"HTML_PAGE_NOT_ENCODABLE dataset={os.path.basename(dataset_dir)} "
+                           f"url={rec['url']!r}")
+            return False
+        return True
+
     def build_run_pages(self, dataset_dir: str, urls: List[str]) -> List[dict]:
         """Une entrée par URL envoyée, dans l'ordre : html_index.json d'abord, sinon le
         balayage (calculé une fois, au premier échec d'index)."""
@@ -2354,6 +2405,8 @@ class CrawlerManager:
                 if scan is None:
                     scan = self._scan_key_map(dataset_dir)
                 rec = self._read_page_record(dataset_dir, scan.get(cle))
+            if rec is not None and not self._content_encodable(rec, dataset_dir):
+                rec = None
             if rec is None:
                 pages.append({"url": url, "etat": "introuvable", "code": "url_absente", "html": None})
             else:
@@ -2372,10 +2425,9 @@ class CrawlerManager:
                 rec = self._read_page_record(dataset_dir, scan[cle])
             if rec is None:
                 continue
-            try:
-                data = rec["content"].encode("utf-8")
-            except UnicodeEncodeError:
+            if not self._content_encodable(rec, dataset_dir):
                 continue
+            data = rec["content"].encode("utf-8")
             pages.append({"url": rec["url"], "cle": cle,
                           "sha256": hashlib.sha256(data).hexdigest(), "taille": len(data)})
         return pages
@@ -3036,10 +3088,17 @@ class CrawlerManager:
                     archive_size = os.path.getsize(target_archive_path)
                     logger.info(f"Archive already exists for '{crawl_id}' at '{target_archive_path}'. Skipping re-generation.")
                     # A780 (D2): this pending tar stands as the run's archive too.
+                    # A780 Minor 9 : seulement s'il n'est pas plus ancien que le début du run
+                    # (un tar en attente d'un run antérieur n'est pas le tar de ce run).
                     if job_info.get("run_id"):
-                        if await self._publish_run_archive_with_marker(
-                                target_archive_path, crawl_id, job_info["run_id"]):
-                            await self._record_run_archive(crawl_id, job_info["run_id"])
+                        if self._tar_from_run(target_archive_path, job_info["run_id"]):
+                            if await self._publish_run_archive_with_marker(
+                                    target_archive_path, crawl_id, job_info["run_id"]):
+                                await self._record_run_archive(crawl_id, job_info["run_id"])
+                        else:
+                            logger.warning(
+                                f"RUN_ARCHIVE_NOT_ADOPTED crawl_id={crawl_id} "
+                                f"run_id={job_info['run_id']} source=pending_local")
                     await self._mark_as_archived(crawl_id)
                     return {
                         "crawl_id": crawl_id,
@@ -3060,16 +3119,14 @@ class CrawlerManager:
                     download_path = await self._retrieve_from_gcs_daemon(crawl_id)
                     # Archive exists in GCS — this crawl was already archived. Just fix the status.
                     archive_size = os.path.getsize(download_path) if os.path.exists(download_path) else None
-                    # A780 (D2): the GCS tar this fallback adopts as the crawl's own
-                    # archive (gcs_tar_stale unset) stands as the run's archive too.
-                    # Minor 10 : le tar téléchargé est libéré même si la publication lève (l'exception se propage).
-                    try:
-                        if job_info.get("run_id") and os.path.exists(download_path):
-                            if await self._publish_run_archive_with_marker(
-                                    download_path, crawl_id, job_info["run_id"]):
-                                await self._record_run_archive(crawl_id, job_info["run_id"])
-                    finally:
-                        self.cleanup_temp_download(crawl_id)
+                    # A780 Minor 9 : le tar de crawl de GCS n'est JAMAIS adopté comme tar du run
+                    # (la date de l'objet n'est pas lisible ici ; s'il vient de ce run, la voie
+                    # fraîche a publié le tar du run avant lui). Le tar téléchargé est libéré.
+                    if job_info.get("run_id"):
+                        logger.warning(
+                            f"RUN_ARCHIVE_NOT_ADOPTED crawl_id={crawl_id} "
+                            f"run_id={job_info['run_id']} source=gcs")
+                    self.cleanup_temp_download(crawl_id)
                     await self._mark_as_archived(crawl_id)
                     logger.info(f"Archive for '{crawl_id}' found in GCS. Status corrected to 'archived'.")
                     return {
@@ -3325,6 +3382,17 @@ class CrawlerManager:
             raise
         logger.info(f"RUN_ARCHIVE_PUBLISHED crawl_id={crawl_id} run_id={run_id} path={target}")
         return target
+
+    def _tar_from_run(self, tar_path: str, run_id: str) -> bool:
+        """A780 Minor 9 : le tar n'est pas plus ancien que le début du run (mtime >= heure
+        encodée dans run_id, borne incluse). run_id invalide ou fichier illisible => False."""
+        started = _run_started_epoch(run_id)
+        if started is None:
+            return False
+        try:
+            return os.path.getmtime(tar_path) >= started
+        except OSError:
+            return False
 
     async def _publish_run_archive_with_marker(self, source_tar: str, crawl_id: str, run_id: str) -> bool:
         """I1 : publie le tar par run SEULEMENT après avoir posé, puis relu, le marqueur
