@@ -394,6 +394,24 @@ class Question1Generator:
         # Initialiser le fichier de tracking
         self.tracking_file = utils.get_tracking_filepath(id_categorie)
         
+        # @author      Hosana
+        # @date        21/12/2026
+        # @description Génération question désactivée temporairement : tout lancement s'arrête ici, avec le même
+        #              mail d'erreur que « peut pas commencer ».
+        self._log("Processus ne peut pas commencer : génération question désactivée temporairement")
+        await self.api_client.post(
+            "question",
+            "mail",
+            "error",
+            {
+                "id_categorie": id_categorie,
+                "etape": self.ETAPE,
+                "error_message": "Processus ne peut pas commencer : génération question désactivée temporairement",
+                "tracking_file": self.tracking_file
+            }
+        )
+        raise Exception("Processus ne peut pas commencer")
+
         # Vérifier le stopper manuel
         if utils.check_stopper(id_categorie):
             self._log("ARRÊT MANUEL DÉTECTÉ")
