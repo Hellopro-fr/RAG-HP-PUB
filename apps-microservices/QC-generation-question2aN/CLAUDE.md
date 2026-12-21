@@ -2,6 +2,12 @@
 
 QC pipeline step 2 -- generates follow-up questions (Q2 to QN) for a category via LLM.
 
+**Temporarily disabled since 2026-12-21.** `generate_all_questions` (`app/core/question2aN_generator.py`)
+stops right after the category check: error mail through `question/mail/error` (the step status
+becomes 2 in `process_status_ia`), then an exception with no retry (the message goes to the DLQ).
+Existing questions are untouched. Step 1 (QC-generation-question1) is disabled the same way, so it
+no longer chains to this service. To re-enable: remove the block in both services.
+
 ## Tech Stack
 
 - Python 3.10, asyncio

@@ -2,6 +2,12 @@
 
 QC pipeline step 1 (entry point) -- generates the first question (Q1) for a category via LLM.
 
+**Temporarily disabled since 2026-12-21.** `generate_all_questions` (`app/core/question1_generator.py`)
+stops right after the category check: error mail through `question/mail/error` (the step status
+becomes 2 in `process_status_ia`), then an exception with no retry (the message goes to the DLQ).
+Existing questions are untouched. Steps 2 to N (QC-generation-question2aN) are disabled the same way.
+To re-enable: remove the block in both services.
+
 ## Tech Stack
 
 - Python 3.10, asyncio
