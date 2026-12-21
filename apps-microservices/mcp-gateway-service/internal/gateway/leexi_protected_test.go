@@ -107,19 +107,19 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		grant   bool   // server authorization for everybody
 		filter  *scopetoken.LeexiFilterContext
 
-		allowed, protected, requester string // "" = header absent
+		allowed, protected, requester, reqEmail string // "" = header absent
 	}{
 		{name: "lookup not wired", leexi: users, email: "admin@example.com", level: db.AccessLevelAll},
 		{name: "no group order", groups: with(func(g *fakeGroups) { g.rows, g.dirErr = nil, errors.New("never read") }), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin},
 		{name: "CEO, also a User, sees every call", groups: org(), leexi: users, email: "Boss1@example.com"},
-		{name: "Admin does not see the calls of a CEO", groups: org(), leexi: users, email: "admin@example.com", protected: uuidBoss1, requester: uuidAdmin},
-		{name: "User sees their own calls", groups: org(), leexi: users, email: "creator@example.com", allowed: uuidOther, protected: ceoAndAdmin, requester: uuidOther},
-		{name: "User with a grant still sees their own calls", groups: org(), leexi: users, email: "creator@example.com", grant: true, allowed: uuidOther, protected: ceoAndAdmin, requester: uuidOther},
-		{name: "User with individual level all", groups: org(), leexi: users, email: "creator@example.com", level: db.AccessLevelAll, protected: ceoAndAdmin, requester: uuidOther},
-		{name: "no group with a grant", groups: org(), leexi: users, email: "boss2@example.com", grant: true, protected: everyRanked, requester: uuidBoss2},
-		{name: "no group with a Leexi account", groups: org(), leexi: users, email: "boss2@example.com", allowed: uuidBoss2, protected: everyRanked, requester: uuidBoss2},
-		{name: "token created by an Admin", groups: org(), leexi: users, creator: "admin@example.com", protected: uuidBoss1, requester: uuidAdmin},
-		{name: "token created by a User", groups: org(), leexi: users, creator: "creator@example.com", protected: ceoAndAdmin, requester: uuidOther},
+		{name: "Admin does not see the calls of a CEO", groups: org(), leexi: users, email: "admin@example.com", protected: uuidBoss1, requester: uuidAdmin, reqEmail: "admin@example.com"},
+		{name: "User sees their own calls", groups: org(), leexi: users, email: "creator@example.com", allowed: uuidOther, protected: ceoAndAdmin, requester: uuidOther, reqEmail: "creator@example.com"},
+		{name: "User with a grant still sees their own calls", groups: org(), leexi: users, email: "creator@example.com", grant: true, allowed: uuidOther, protected: ceoAndAdmin, requester: uuidOther, reqEmail: "creator@example.com"},
+		{name: "User with individual level all", groups: org(), leexi: users, email: "creator@example.com", level: db.AccessLevelAll, protected: ceoAndAdmin, requester: uuidOther, reqEmail: "creator@example.com"},
+		{name: "no group with a grant", groups: org(), leexi: users, email: "boss2@example.com", grant: true, protected: everyRanked, requester: uuidBoss2, reqEmail: "boss2@example.com"},
+		{name: "no group with a Leexi account", groups: org(), leexi: users, email: "boss2@example.com", allowed: uuidBoss2, protected: everyRanked, requester: uuidBoss2, reqEmail: "boss2@example.com"},
+		{name: "token created by an Admin", groups: org(), leexi: users, creator: "admin@example.com", protected: uuidBoss1, requester: uuidAdmin, reqEmail: "admin@example.com"},
+		{name: "token created by a User", groups: org(), leexi: users, creator: "creator@example.com", protected: ceoAndAdmin, requester: uuidOther, reqEmail: "creator@example.com"},
 		{name: "configured group is gone", groups: with(func(g *fakeGroups) { g.groups = nil }), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},
 		{name: "invalid row in the order", groups: with(func(g *fakeGroups) { g.rows[0].Rank = 0 }), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},
 		{name: "directory error without an individual level", groups: with(func(g *fakeGroups) { g.dirErr = dbDown }), leexi: users, email: "admin@example.com", grant: true, allowed: leexiDenySentinel},
@@ -127,10 +127,10 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		{name: "requester in group", groups: bosses(), leexi: users, email: "Boss1@Example.com", level: db.AccessLevelAll},
 		{name: "requester in group keeps the F2 level", groups: bosses(), leexi: users, email: "boss2@example.com", level: db.AccessLevelSelf, allowed: uuidBoss2},
 
-		{name: "level all", groups: bosses(), leexi: users, email: "Admin@example.com", level: db.AccessLevelAll, protected: both, requester: uuidAdmin},
-		{name: "level self", groups: bosses(), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin, protected: both, requester: uuidAdmin},
-		{name: "requester without Leexi user", groups: bosses(), leexi: users, email: "nobody@example.com", level: db.AccessLevelAll, protected: both},
-		{name: "requester with malformed uuid", groups: bosses(), leexi: users, email: "broken@example.com", level: db.AccessLevelAll, protected: both},
+		{name: "level all", groups: bosses(), leexi: users, email: "Admin@example.com", level: db.AccessLevelAll, protected: both, requester: uuidAdmin, reqEmail: "admin@example.com"},
+		{name: "level self", groups: bosses(), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin, protected: both, requester: uuidAdmin, reqEmail: "admin@example.com"},
+		{name: "requester without Leexi user", groups: bosses(), leexi: users, email: "nobody@example.com", level: db.AccessLevelAll, protected: both, reqEmail: "nobody@example.com"},
+		{name: "requester with malformed uuid", groups: bosses(), leexi: users, email: "broken@example.com", level: db.AccessLevelAll, protected: both, reqEmail: "broken@example.com"},
 		// Since F3 TODO 10 F2 denies these emails first (allowed = sentinel); the
 		// protection headers stay as a second layer.
 		{name: "look-alike email is not a member", groups: bosses(), leexi: users, email: "bóss1@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: both},
@@ -138,14 +138,14 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 		{name: "email that lower-cases to a member is not a member", groups: with(func(g *fakeGroups) { g.groups[0].Members = []string{"admin@example.com"} }), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: uuidAdmin},
 		{name: "email that lower-cases to a Leexi user is not that user", groups: bosses(), leexi: users, email: "adm\u0130n@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel, protected: both},
 
-		{name: "token with filter none uses the creator", groups: bosses(), leexi: users, creator: "creator@example.com", protected: both, requester: uuidOther},
-		{name: "token with a filter keeps it", groups: bosses(), leexi: users, creator: "admin@example.com", filter: otherFilter, allowed: uuidOther, protected: both, requester: uuidAdmin},
+		{name: "token with filter none uses the creator", groups: bosses(), leexi: users, creator: "creator@example.com", protected: both, requester: uuidOther, reqEmail: "creator@example.com"},
+		{name: "token with a filter keeps it", groups: bosses(), leexi: users, creator: "admin@example.com", filter: otherFilter, allowed: uuidOther, protected: both, requester: uuidAdmin, reqEmail: "admin@example.com"},
 		{name: "token created by a member", groups: bosses(), leexi: users, creator: "boss1@example.com"},
-		{name: "end user wins over a creator in the group", groups: bosses(), leexi: users, email: "admin@example.com", creator: "boss1@example.com", level: db.AccessLevelAll, protected: both, requester: uuidAdmin},
+		{name: "end user wins over a creator in the group", groups: bosses(), leexi: users, email: "admin@example.com", creator: "boss1@example.com", level: db.AccessLevelAll, protected: both, requester: uuidAdmin, reqEmail: "admin@example.com"},
 
 		{name: "member without Leexi user is skipped", groups: with(func(g *fakeGroups) {
 			g.groups[0].Members = []string{"boss1@example.com", "typo@example.com", "blank@example.com"}
-		}), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, protected: uuidBoss1, requester: uuidAdmin},
+		}), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, protected: uuidBoss1, requester: uuidAdmin, reqEmail: "admin@example.com"},
 		{name: "no member resolves", groups: with(func(g *fakeGroups) { g.groups[0].Members = []string{"typo@example.com"} }), leexi: users, email: "admin@example.com", level: db.AccessLevelSelf, allowed: uuidAdmin},
 
 		{name: "order lookup error", groups: with(func(g *fakeGroups) { g.rowsErr = dbDown }), leexi: users, email: "admin@example.com", level: db.AccessLevelAll, allowed: leexiDenySentinel},
@@ -192,6 +192,7 @@ func TestLeexiProtectedHeaders(t *testing.T) {
 				LeexiAllowedParticipantsHeader:   tc.allowed,
 				LeexiProtectedParticipantsHeader: tc.protected,
 				LeexiRequesterUUIDHeader:         tc.requester,
+				LeexiRequesterEmailHeader:        tc.reqEmail,
 			} {
 				if v, present := got[header]; v != want || present != (want != "") {
 					t.Errorf("%s = %q (present=%t), want %q", header, v, present, want)
@@ -208,6 +209,7 @@ func TestLeexiProtectedHeaders_StaticHeaders(t *testing.T) {
 	backend := &BackendServer{ID: protectedServerID, ToolPrefix: leexiToolPrefix, AuthHeaders: map[string]string{
 		"X-Static-Auth":                  "secret",
 		"x-leexi-requester-uuid":         uuidBoss1,
+		"x-leexi-requester-email":        "boss1@example.com",
 		"x-leexi-protected-participants": uuidOther,
 		"x-leexi-allowed-participants":   uuidBoss1,
 	}}
@@ -231,8 +233,8 @@ func TestLeexiProtectedHeaders_StaticHeaders(t *testing.T) {
 	}
 
 	got := leexiHeaders()
-	if got[LeexiProtectedParticipantsHeader] != uuidBoss1 || len(got) != 2 {
-		t.Errorf("protected request: got %v, want only the computed list and the static F2 header", got)
+	if got[LeexiProtectedParticipantsHeader] != uuidBoss1 || got[LeexiRequesterEmailHeader] != "nobody@example.com" || len(got) != 3 {
+		t.Errorf("protected request: got %v, want only the computed list, the requester email and the static F2 header", got)
 	}
 	groups.rowsErr = errors.New("db down")
 	if got := leexiHeaders(); len(got) != 1 || got[LeexiAllowedParticipantsHeader] != leexiDenySentinel {

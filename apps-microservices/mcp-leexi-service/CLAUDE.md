@@ -93,13 +93,16 @@ filter is AND-ed with the participant scope above.
 |---|---|---|
 | `X-Leexi-Protected-Participants` | comma-separated user UUIDs | no protection |
 | `X-Leexi-Requester-UUID` | one user UUID | the requester is part of no call |
+| `X-Leexi-Requester-Email` | one ASCII email, read only with the protected header | the requester is part of no call as a speaker |
 
 A user is "part of a call" when they are its `owner` or in `participating_users`.
 `speakers[].uuid` is not a user id: Leexi's docs give the same person another uuid
 there. A call is decided in this order (`checkCallProtected`):
 
 1. `participating_users` cannot be read in full: refused.
-2. The requester is part of the call: visible.
+2. The requester is part of the call, or his email is a `speakers[].email_address`
+   (any `is_user`; only ASCII speaker emails match): visible. The email rule is
+   for requesters without a Leexi user, whom Leexi lists only as speakers.
 3. A protected user is part of the call: refused.
 4. The owner cannot be read, `speakers` is present but unreadable, or a speaker
    whose `is_user` is not `false` matches no participant by uuid or email: refused.
@@ -107,7 +110,7 @@ there. A call is decided in this order (`checkCallProtected`):
 
 UUIDs and emails are compared case-insensitively. A protected header with no valid
 UUID or with one malformed entry refuses every call. Repeated headers are joined;
-more than one requester means no requester.
+more than one requester (UUID or email) means no requester.
 
 - `get_call_transcript` and `get_call_summary` refuse a hidden call.
 - `search_calls` drops hidden calls and refills from at most 5 more Leexi pages. It
