@@ -66,3 +66,56 @@ func TestSearchProtected_RequesterEmailFetchesItem(t *testing.T) {
 	}
 	assertEqual(t, "requests", f.hits, []string{"/calls?items=10&page=1", "/calls/mine", "/calls/boss-only"})
 }
+
+// bossMeeting is a CEO Google Meet call where the requester did not speak:
+// Leexi names him only in meeting_event (real shape seen 2026-12-21).
+func bossMeeting(meetingEvent string) string {
+	return with(bossCallWithSpeaker(`{"uuid":"s1","email_address":"someone@example.com","is_user":false}`), "meeting_event", meetingEvent)
+}
+
+func TestCheckCallProtected_RequesterEmailMeetingEvent(t *testing.T) {
+	cases := []struct {
+		name, meetingEvent string
+		visible            bool
+	}{
+		{"silent invitee", `{"organizer":{"email":"` + email(boss) + `"},"attendees":[{"email":"Admin@Example.com"}]}`, true},
+		{"silent organizer", `{"organizer":{"email":"admin@example.com"},"attendees":[{"email":"` + email(boss) + `"}]}`, true},
+		{"not invited", `{"organizer":{"email":"` + email(boss) + `"},"attendees":[{"email":"someone@example.com"}]}`, false},
+		{"no meeting event", `null`, false},
+		{"attendees not a list", `{"attendees":"admin@example.com"}`, false},
+		{"organizer not an object", `{"organizer":"admin@example.com"}`, false},
+		{"look-alike attendee", `{"attendees":[{"email":"\u212aate@example.com"}]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requester := "admin@example.com"
+			if tc.name == "look-alike attendee" {
+				requester = "kate@example.com"
+			}
+			err := checkCallProtected(emailCtx(requester), parse(bossMeeting(tc.meetingEvent)))
+			if (err == nil) != tc.visible {
+				t.Errorf("visible = %t (err %v), want %t", err == nil, err, tc.visible)
+			}
+		})
+	}
+}
+
+// A list item with an empty speakers list is decided without a fetch (#965);
+// its meeting_event alone lets the silent invitee see it.
+func TestSearchProtected_SilentInviteeWithoutFetch(t *testing.T) {
+	item := with(with(bossMeeting(`{"attendees":[{"email":"admin@example.com"}]}`), "speakers", `[]`), "uuid", `"invited"`)
+	f := &fakeLeexi{pages: map[int]string{1: listPage(item, with(hidden("boss-only"), "speakers", `[]`))}}
+	res, err := handleSearchCalls(emailCtx("admin@example.com"), f.clients(t), map[string]any{"page": float64(1), "items": float64(10)})
+	if err != nil || res.IsError {
+		t.Fatalf("search failed: %+v %v", res, err)
+	}
+	var out struct {
+		Data []struct {
+			UUID string `json:"uuid"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil || len(out.Data) != 1 || out.Data[0].UUID != "invited" {
+		t.Errorf("want only the meeting he was invited to, got %s", res.Content[0].Text)
+	}
+	assertEqual(t, "requests", f.hits, []string{"/calls?items=10&page=1"})
+}

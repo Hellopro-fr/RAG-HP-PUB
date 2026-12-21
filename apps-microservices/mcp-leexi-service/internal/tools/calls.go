@@ -142,7 +142,7 @@ func checkCallProtected(ctx context.Context, call map[string]json.RawMessage) er
 	if !ok {
 		return errUnknownParticipants
 	}
-	if isPartOf(people, requester) || isSpeaker(call, transport.RequesterEmailFromContext(ctx)) {
+	if isPartOf(people, requester) || isNamedInCall(call, transport.RequesterEmailFromContext(ctx)) {
 		return nil
 	}
 	if slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
@@ -154,20 +154,36 @@ func checkCallProtected(ctx context.Context, call map[string]json.RawMessage) er
 	return nil
 }
 
-// isSpeaker reports whether email is one of the call's speakers. It lets a
-// requester without a Leexi user be part of a call: Leexi lists him only there.
-// is_user is not read, as such a requester is often marked external. Only ASCII
-// speaker emails match: strings.EqualFold folds U+212A (Kelvin) into "k".
-func isSpeaker(call map[string]json.RawMessage, email string) bool {
+// isNamedInCall reports whether email is a speaker, an invitee or the organizer
+// of the call. It lets a requester without a Leexi user be part of a call, as
+// Leexi names him only there; meeting_event also covers invitees who did not
+// speak. attendees means invited, not present. is_user is not read, as such a
+// requester is often marked external. Only ASCII emails match: strings.EqualFold
+// folds U+212A (Kelvin) into "k".
+func isNamedInCall(call map[string]json.RawMessage, email string) bool {
 	if email == "" {
 		return false
 	}
-	var speakers []struct {
-		Email string `json:"email_address"`
+	type address struct {
+		Email        string `json:"email"`
+		EmailAddress string `json:"email_address"`
 	}
+	var speakers []address
 	_ = json.Unmarshal(call["speakers"], &speakers)
+	var meeting struct {
+		Organizer address   `json:"organizer"`
+		Attendees []address `json:"attendees"`
+	}
+	_ = json.Unmarshal(call["meeting_event"], &meeting)
+	named := []string{meeting.Organizer.Email}
 	for _, s := range speakers {
-		if isASCII(s.Email) && sameID(s.Email, email) {
+		named = append(named, s.EmailAddress)
+	}
+	for _, a := range meeting.Attendees {
+		named = append(named, a.Email)
+	}
+	for _, n := range named {
+		if isASCII(n) && sameID(n, email) {
 			return true
 		}
 	}

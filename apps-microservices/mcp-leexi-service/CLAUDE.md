@@ -93,16 +93,20 @@ filter is AND-ed with the participant scope above.
 |---|---|---|
 | `X-Leexi-Protected-Participants` | comma-separated user UUIDs | no protection |
 | `X-Leexi-Requester-UUID` | one user UUID | the requester is part of no call |
-| `X-Leexi-Requester-Email` | one ASCII email, read only with the protected header | the requester is part of no call as a speaker |
+| `X-Leexi-Requester-Email` | one ASCII email, read only with the protected header | the requester is part of no call by email |
 
 A user is "part of a call" when they are its `owner` or in `participating_users`.
 `speakers[].uuid` is not a user id: Leexi's docs give the same person another uuid
 there. A call is decided in this order (`checkCallProtected`):
 
 1. `participating_users` cannot be read in full: refused.
-2. The requester is part of the call, or his email is a `speakers[].email_address`
-   (any `is_user`; only ASCII speaker emails match): visible. The email rule is
-   for requesters without a Leexi user, whom Leexi lists only as speakers.
+2. The requester is part of the call, or his email is a `speakers[].email_address`,
+   a `meeting_event.attendees[].email` or the `meeting_event.organizer.email`
+   (any `is_user`; only ASCII emails match): visible. The email rule is for
+   requesters without a Leexi user, whom Leexi names only there. `attendees`
+   means invited, not present: an invitee who declined or did not come sees
+   the call too. The organizer is never in `attendees` (0 of 10 Meet calls,
+   2026-12-21). Ringover calls have `meeting_event: null`.
 3. A protected user is part of the call: refused.
 4. The owner cannot be read, `speakers` is present but unreadable, or a speaker
    whose `is_user` is not `false` matches no participant by uuid or email: refused.
