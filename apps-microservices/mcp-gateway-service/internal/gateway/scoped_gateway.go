@@ -81,6 +81,7 @@ const LeexiAllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 const (
 	LeexiProtectedParticipantsHeader = "X-Leexi-Protected-Participants"
 	LeexiRequesterUUIDHeader         = "X-Leexi-Requester-UUID"
+	LeexiRequesterEmailHeader        = "X-Leexi-Requester-Email"
 )
 
 // RingoverAllowedUserIDsHeader mirrors the constant defined in

@@ -185,3 +185,31 @@ func TestTransports_CarryProtection(t *testing.T) {
 		})
 	}
 }
+
+func TestEnrichRequestContext_RequesterEmail(t *testing.T) {
+	cases := []struct {
+		name      string
+		protected bool
+		values    []string
+		want      string
+	}{
+		{"one value, lower-cased", true, []string{" Admin@Example.com "}, "admin@example.com"},
+		{"two values mean no email", true, []string{"a@example.com", "b@example.com"}, ""},
+		{"a list in one value", true, []string{"a@example.com,b@example.com"}, ""},
+		{"non-ASCII email", true, []string{"\u212aate@example.com"}, ""},
+		{"not an email", true, []string{"admin"}, ""},
+		{"ignored without protection", false, []string{"admin@example.com"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/mcp", nil)
+			if tc.protected {
+				r.Header.Set(ProtectedParticipantsHeader, bossUUID)
+			}
+			r.Header[http.CanonicalHeaderKey(RequesterEmailHeader)] = tc.values
+			if got := RequesterEmailFromContext(enrichRequestContext(r)); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

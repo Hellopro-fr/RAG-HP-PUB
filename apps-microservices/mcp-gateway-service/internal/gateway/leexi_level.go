@@ -167,8 +167,9 @@ func (sg *ScopedGateway) injectLeexiProtection(ctx context.Context, headers map[
 	// Static auth headers of the backend row must not fake these two.
 	deleteHeader(headers, LeexiProtectedParticipantsHeader)
 	deleteHeader(headers, LeexiRequesterUUIDHeader)
+	deleteHeader(headers, LeexiRequesterEmailHeader)
 
-	protected, requester, err := sg.leexiProtection(ctx, serverID)
+	protected, requester, requesterEmail, err := sg.leexiProtection(ctx, serverID)
 	if err != nil {
 		log.Printf("[scoped] leexi protected group backend=%s: %v — sending deny sentinel", serverID, err)
 		deleteHeader(headers, LeexiAllowedParticipantsHeader)
@@ -182,6 +183,10 @@ func (sg *ScopedGateway) injectLeexiProtection(ctx context.Context, headers map[
 	if requester != "" {
 		headers[LeexiRequesterUUIDHeader] = requester
 	}
+	// Lets a requester without a Leexi user see the calls where Leexi lists him as a speaker.
+	if requesterEmail != "" {
+		headers[LeexiRequesterEmailHeader] = requesterEmail
+	}
 }
 
 // deleteHeader removes name from headers in any letter case.
@@ -190,12 +195,12 @@ func deleteHeader(headers map[string]string, name string) {
 }
 
 // leexiProtection returns the Leexi UUIDs of the people above the requester on
-// serverID and the requester's own UUID ("" = none). An empty list means nothing
+// serverID, the requester's own UUID and lower-cased ASCII email ("" = none). An empty list means nothing
 // to hide: no group order, nobody above, or nobody above with a Leexi user. The
 // caller must deny on error.
-func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (protected []string, requester string, err error) {
+func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (protected []string, requester, requesterEmail string, err error) {
 	if sg.groupAccess == nil {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	email, ok := scopetoken.EndUserEmailFromContext(ctx)
 	if !ok {
@@ -203,26 +208,29 @@ func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (
 	}
 	members, configured, err := sg.groupAccess.HigherMembers(serverID, email)
 	if err != nil || !configured {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if !ok {
-		return nil, "", errors.New("no requester email")
+		return nil, "", "", errors.New("no requester email")
 	}
 	if len(members) == 0 {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	// strings.ToLower maps some non-ASCII letters to ASCII ones (U+0130 to "i"),
 	// so a non-ASCII email matches no Leexi user.
 	ascii := asciiEmailRe.MatchString(email)
 	email = strings.ToLower(email)
+	if ascii {
+		requesterEmail = email
+	}
 
 	// Not FindUserByEmail: its error does not tell "no such user" from an outage.
 	users, err := sg.leexiAdmin.ListUsers(ctx, false)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if len(users) == 0 {
-		return nil, "", errors.New("empty Leexi user list")
+		return nil, "", "", errors.New("empty Leexi user list")
 	}
 	resolved := make(map[string]bool, len(members))
 	for _, u := range users {
@@ -235,7 +243,7 @@ func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (
 			continue
 		}
 		if !valid {
-			return nil, "", errors.New("a protected-group member has a malformed Leexi UUID")
+			return nil, "", "", errors.New("a protected-group member has a malformed Leexi UUID")
 		}
 		protected = append(protected, u.UUID)
 		resolved[userEmail] = true
@@ -243,5 +251,5 @@ func (sg *ScopedGateway) leexiProtection(ctx context.Context, serverID string) (
 	if n := len(members) - len(resolved); n > 0 {
 		log.Printf("[scoped] leexi backend=%s: %d protected-group member(s) without a Leexi user are not protected", serverID, n)
 	}
-	return protected, requester, nil
+	return protected, requester, requesterEmail, nil
 }

@@ -18,6 +18,7 @@ Shipped 2026-12-16 · project RAG-HP-PUB · level D3
   - Only Leexi is covered. Ringover calls are not filtered by these groups.
   - "Part of a call" means owner or listed participant in Leexi.
   - A person of a higher group without a Leexi account is not protected.
+  - A requester who is in a call only as a speaker (for example an admin without a Leexi account at a CEO meeting) sees it when Leexi lists his email among the speakers. This trusts the speaker emails that Leexi sets.
   - Nobody can add or remove themselves from a group. Any gateway admin can still change the order; it is logged.
   - If account-service is down, the gateway uses its last copy of the groups until it is 10 minutes old. Without such a copy (for example after a gateway restart), all Leexi calls are refused. Access returns by itself, up to 10 seconds after account-service is back.
   - If a ranked group is deleted in account-service, all Leexi calls are refused within a minute. Remove its row in "Accès", save and confirm.
