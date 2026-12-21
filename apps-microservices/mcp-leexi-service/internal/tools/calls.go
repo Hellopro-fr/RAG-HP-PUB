@@ -142,7 +142,7 @@ func checkCallProtected(ctx context.Context, call map[string]json.RawMessage) er
 	if !ok {
 		return errUnknownParticipants
 	}
-	if isPartOf(people, requester) {
+	if isPartOf(people, requester) || isSpeaker(call, transport.RequesterEmailFromContext(ctx)) {
 		return nil
 	}
 	if slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
@@ -152,6 +152,35 @@ func checkCallProtected(ctx context.Context, call map[string]json.RawMessage) er
 		return errUnknownParticipants
 	}
 	return nil
+}
+
+// isSpeaker reports whether email is one of the call's speakers. It lets a
+// requester without a Leexi user be part of a call: Leexi lists him only there.
+// is_user is not read, as such a requester is often marked external. Only ASCII
+// speaker emails match: strings.EqualFold folds U+212A (Kelvin) into "k".
+func isSpeaker(call map[string]json.RawMessage, email string) bool {
+	if email == "" {
+		return false
+	}
+	var speakers []struct {
+		Email string `json:"email_address"`
+	}
+	_ = json.Unmarshal(call["speakers"], &speakers)
+	for _, s := range speakers {
+		if isASCII(s.Email) && sameID(s.Email, email) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // hasUnknownStaffSpeaker reports whether speakers is unreadable or names someone
@@ -335,7 +364,9 @@ func isCallVisible(ctx context.Context, clients *Clients, call map[string]json.R
 	_ = json.Unmarshal(call["speakers"], &speakers)
 	if !ok || people[0].UUID == "" || speakers == nil {
 		// A complete list of people (owner readable too) that already settles it (§3 steps 2-3) needs no fetch.
+		// Not with a requester email: only the full call's speakers can name him.
 		if protected, requester, _ := transport.ProtectionFromContext(ctx); ok && people[0].UUID != "" && !isPartOf(people, requester) &&
+			transport.RequesterEmailFromContext(ctx) == "" &&
 			slices.ContainsFunc(protected, func(uuid string) bool { return isPartOf(people, uuid) }) {
 			return false
 		}
