@@ -110,17 +110,59 @@ process_move_requests() {
     done
 }
 
-# A780 U3c : ligne du marqueur .error après un `gcloud storage cp` en échec. Objet absent
-# (`gcloud storage ls` en échec, même classement que process_move_requests ci-dessus)
-# => préfixe NOT_FOUND:, lu par crawler_manager.py (GCS_OBJECT_MISSING_PREFIX) : un tar de
-# run absent rend 404 run_inconnu au lieu de 502. Autre échec : ligne d'avant, inchangée.
+# A780 U3c, puis C2 (T51) : ligne du marqueur .error après un `gcloud storage cp` en échec,
+# classée sur le stderr de CE cp, sans autre appel gcloud. « matched no objects » (texte du
+# SDK, capturé sur la VM par T50) => préfixe NOT_FOUND:, lu par crawler_manager.py
+# (GCS_OBJECT_MISSING_PREFIX) : un tar de run absent rend 404 run_inconnu au lieu de 502.
+# Tout autre échec (droits, réseau, stderr vide) : ligne d'avant, inchangée.
 download_error_line() {
     local source_url="$1"
-    if gcloud storage ls "$source_url" >/dev/null 2>&1; then
-        echo "Download failed from $source_url at $(date)"
+    local cp_stderr="$2"
+    case "$cp_stderr" in
+        *"matched no objects"*)
+            echo "NOT_FOUND: $source_url is absent from GCS at $(date)"
+            ;;
+        *)
+            echo "Download failed from $source_url at $(date)"
+            ;;
+    esac
+}
+
+# A780 C1 (T51) : traite UNE requête de téléchargement. Le marqueur .error n'existe jamais
+# vide : sa ligne est calculée d'abord, écrite dans .error.tmp, puis renommée (le service lit
+# le chemin exact {crawl_id}.error ; .error.tmp ne lui correspond pas). Le stderr du cp est
+# recopié sur le stderr du démon (log de la session screen).
+process_download_request() {
+    local request_file="$1"
+    local crawl_id source_url target_path done_marker error_marker cp_err_file line
+    crawl_id=$(basename "$request_file" .request)
+    echo "[$(date)] Download request received: $crawl_id"
+
+    source_url="gs://$BUCKET_NAME/$DOWNLOAD_GCS_PREFIX/$crawl_id.tar.gz"
+    target_path="$RESULTS_DIR/$crawl_id.tar.gz"
+    done_marker="$RESULTS_DIR/$crawl_id.done"
+    error_marker="$RESULTS_DIR/$crawl_id.error"
+    cp_err_file=$(mktemp)
+
+    echo "Downloading $source_url ..."
+    if gcloud storage cp "$source_url" "$target_path" 2>"$cp_err_file"; then
+        cat "$cp_err_file" >&2
+        echo "Download successful: $target_path"
+
+        # Signal completion
+        touch "$done_marker"
+        rm "$request_file"
+        echo "Ready for pickup: $crawl_id"
     else
-        echo "NOT_FOUND: $source_url is absent from GCS at $(date)"
+        cat "$cp_err_file" >&2
+        echo "ERROR: Download failed for $crawl_id."
+
+        # Write error marker so the service doesn't wait forever
+        line=$(download_error_line "$source_url" "$(cat "$cp_err_file")")
+        printf '%s\n' "$line" > "$error_marker.tmp" && mv -f "$error_marker.tmp" "$error_marker"
+        rm "$request_file"
     fi
+    rm -f "$cp_err_file"
 }
 
 # Test hook: source the script with --source-functions-only to import functions
@@ -173,29 +215,7 @@ while true; do
     date -u +"%Y-%m-%dT%H:%M:%SZ" > "$REQUESTS_DIR/.daemon-heartbeat" 2>/dev/null || true
 
     find "$REQUESTS_DIR" -maxdepth 1 -name "*.request" -print0 | while IFS= read -r -d '' request_file; do
-        crawl_id=$(basename "$request_file" .request)
-        echo "[$(date)] Download request received: $crawl_id"
-
-        source_url="gs://$BUCKET_NAME/$DOWNLOAD_GCS_PREFIX/$crawl_id.tar.gz"
-        target_path="$RESULTS_DIR/$crawl_id.tar.gz"
-        done_marker="$RESULTS_DIR/$crawl_id.done"
-        error_marker="$RESULTS_DIR/$crawl_id.error"
-
-        echo "Downloading $source_url ..."
-        if gcloud storage cp "$source_url" "$target_path"; then
-            echo "Download successful: $target_path"
-
-            # Signal completion
-            touch "$done_marker"
-            rm "$request_file"
-            echo "Ready for pickup: $crawl_id"
-        else
-            echo "ERROR: Download failed for $crawl_id."
-
-            # Write error marker so the service doesn't wait forever
-            download_error_line "$source_url" > "$error_marker"
-            rm "$request_file"
-        fi
+        process_download_request "$request_file"
     done
 
     # Phase 2 (2-phase commit): scan for service-written .unstash-confirmed markers

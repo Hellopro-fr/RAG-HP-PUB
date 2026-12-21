@@ -236,11 +236,20 @@ The GCS fallback (step 2) handles legacy crawls stuck at `finished` due to a pre
   `POST /archive/{crawl_id}` (409 already archived). NO faithful lever exists. The nearest one (no code override) only
   lifts the guard: `POST /start` WITHOUT `dropdata`
   (an `archived` blob gets a new run Y), let it finish, `POST /archive/{crawl_id}` (Y gets no run tar when that
-  archive takes the pending-local route with an older tar or the GCS-fallback route: A780 Minor 9 no longer adopts
+  archive takes the pending-local route with an older tar: A780 Minor 9 no longer adopts
   `crawls/{crawl_id}.tar.gz` of an earlier generation as Y's run tar), then
   `POST /start` with `dropdata`: the guard passes only if Y's archive took the fresh route (Y has its own run tar);
-  after the pending-local or GCS-fallback route Y is `missing` and that start answers 409 again. Run X stays without a
+  after the pending-local route Y is `missing` and that start answers 409 again. Run X stays without a
   run tar: a pointer `(crawl, X)` answers 404 `run_inconnu` (A780 U3c: the download daemon tags a missing object `NOT_FOUND:`). Admissible only before P4, while no BO pointer exists.
+- A780 C3 (T51): `archive_crawl` on a `finished` blob with a `run_id` never takes the GCS fallback
+  (`crawls/{crawl_id}.tar.gz` may come from an earlier run). `_run_archive_route()`: local data in
+  `storage/datasets` ⇒ fresh route (the run gets its own run tar); no local data and the run tar pending or
+  recorded ⇒ marked `archived` (`pending_upload` / `already_in_gcs`); `final_urls_crawled == 0` ⇒ fresh route
+  (skeleton tar); otherwise **410** `{"error_code": "run_data_lost", "crawl_id", "run_id", "run_archive_state"}`
+  (log `RUN_DATA_LOST`), never `archived`. A missing `final_urls_crawled` counts as data. The BO reads 410 as
+  `echec` (`decider_apres_archive_run()`); the archive cron lists the domain as an error on each run. The lever
+  above therefore gives Y its run tar whenever Y has data. The GCS-fallback route and its
+  `RUN_ARCHIVE_NOT_ADOPTED … source=gcs` line remain for blobs without `run_id` only.
 - `POST /start` without `dropdata` on a `finished` blob never archived keeps its `run_id` (proof: state `missing`, neither
   `run_archive` nor `run_archive_pending` on the blob): `archive_crawl` sets `run_archive_pending` and reads it back
   before each run-tar copy, so its run tar is published under that run later. That tar may then hold pages the relaunch
@@ -1457,7 +1466,7 @@ Three routes serve page HTML to the BO. All three require `X-API-Key` (`dependen
 
 **Errors**, body `{"detail": {"error_code": <code>}}`: 404 `crawl_inconnu`, `run_inconnu`, `donnees_introuvables`, `url_absente` (GET only); 409 `extraction_en_cours` (any 409 under `/html`: extraction or unstash lock held, retry); 401 bad or missing key. The 502/503/504 of the GCS path pass through unchanged.
 
-**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts not read for 24 h are swept (each read refreshes the folder mtime; the sweep runs in a worker thread, off the event loop). Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS (no pending local copy, and `gcloud storage ls` fails in the download daemon, which then writes `NOT_FOUND: …` as the `.error` line) answers `run_inconnu`, whether or not the Redis blob carries a `run_id` (A780 U3c, Minor 15); any other download failure stays 502, a stopped daemon 504. Other callers of `_retrieve_from_gcs_daemon()` still get 502 (`GcsObjectMissingError` subclasses the 502 `HTTPException`).
+**Run resolution** (`resolve_run_dataset_dir()`): a `run_id` that does not match `YYYYMMDDTHHMMSSZ-<8 hex>`, or is later than the current run, answers `run_inconnu` without disk or GCS access. Current run (`job_info["run_id"]`) = the crawl's dataset (hot, stashed or archived, as GET). Any other run = its immutable tar `{crawl_id}__run__{run_id}.tar.gz`: `ARCHIVES_SHARED_PATH` first, else GCS through the download daemon (`retrieve_run_archive()`, A780 task 6; download removed after use), extracted once to `DOWNLOAD_RESULTS_PATH/html_runs/{crawl_id}__run__{run_id}/` (`.partial` then rename, `.complete` marker); extracts not read for 24 h are swept (each read refreshes the folder mtime; the sweep runs in a worker thread, off the event loop). Never under `CRAWLER_STORAGE_PATH`: every directory there is taken for a crawl. A run tar missing from GCS (no pending local copy, and the download daemon classifies the failed `gcloud storage cp` on its own stderr: `matched no objects` ⇒ `NOT_FOUND: …` as the `.error` line, no other gcloud call; A780 C2, T51) answers `run_inconnu`, whether or not the Redis blob carries a `run_id` (A780 U3c, Minor 15); any other download failure stays 502, a stopped daemon 504. Other callers of `_retrieve_from_gcs_daemon()` still get 502 (`GcsObjectMissingError` subclasses the 502 `HTTPException`).
 
 **Served record**: `html_index.json` first, else the dataset scan (first file in `os.listdir` order). POST and the manifest use the same rule, so a page's `sha256` is the hash of the HTML POST returns. `get_single_url_html()` keeps its `None` contract; `read_current_url_html()` raises `HtmlLookupError(code)`. Tests: `tests/test_a780_html_run.py`.
 
