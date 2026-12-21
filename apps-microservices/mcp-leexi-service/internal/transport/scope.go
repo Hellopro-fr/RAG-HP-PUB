@@ -22,7 +22,12 @@ const AllowedParticipantsHeader = "X-Leexi-Allowed-Participants"
 const (
 	ProtectedParticipantsHeader = "X-Leexi-Protected-Participants"
 	RequesterUUIDHeader         = "X-Leexi-Requester-UUID"
+	// RequesterEmailHeader lets a requester without a Leexi user be part of a
+	// call as a speaker. Read only together with ProtectedParticipantsHeader.
+	RequesterEmailHeader = "X-Leexi-Requester-Email"
 )
+
+var asciiEmailRe = regexp.MustCompile(`^[!-~]+@[!-~]+$`)
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
@@ -34,6 +39,7 @@ const (
 	allowedParticipantsKey ctxKey = iota
 	restrictedKey
 	protectionKey
+	requesterEmailKey
 )
 
 type protection struct {
@@ -53,6 +59,17 @@ func WithProtection(ctx context.Context, protected []string, requester string) c
 func ProtectionFromContext(ctx context.Context) (protected []string, requester string, active bool) {
 	p, active := ctx.Value(protectionKey).(protection)
 	return p.protected, p.requester, active
+}
+
+// WithRequesterEmail attaches the requester's lower-cased ASCII email.
+func WithRequesterEmail(ctx context.Context, email string) context.Context {
+	return context.WithValue(ctx, requesterEmailKey, email)
+}
+
+// RequesterEmailFromContext returns the requester's email, "" when unknown.
+func RequesterEmailFromContext(ctx context.Context) string {
+	email, _ := ctx.Value(requesterEmailKey).(string)
+	return email
 }
 
 // withAllowedParticipants embeds the parsed allowed-participants slice in the
@@ -127,6 +144,12 @@ func enrichRequestContext(r *http.Request) context.Context {
 			requester = ids[0]
 		}
 		ctx = WithProtection(ctx, parseProtectedParticipantsHeader(raw), requester)
+		// One value only, as for the requester UUID: two requesters mean none.
+		if v := r.Header.Values(RequesterEmailHeader); len(v) == 1 {
+			if e := strings.TrimSpace(v[0]); asciiEmailRe.MatchString(e) && !strings.Contains(e, ",") {
+				ctx = WithRequesterEmail(ctx, strings.ToLower(e))
+			}
+		}
 	}
 	raw := r.Header.Get(AllowedParticipantsHeader)
 	if raw == "" {
