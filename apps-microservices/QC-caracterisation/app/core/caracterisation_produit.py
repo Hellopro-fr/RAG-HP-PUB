@@ -404,7 +404,7 @@ class CaracterisationProduitGenerator:
         jeu_carac_dict: Dict[Any, Dict]
     ) -> Any:
         """
-        Format court du prompt ({"c", "i", "v", "n"}) -> format attendu par les vérifications et
+        Format court du prompt ({"c", "i", "v", "n", "p"}) -> format attendu par les vérifications et
         par caracterisation/*/save. Nom et libellé repris du jeu ; un objet par id de « i ».
         Un objet au format long (id_caracteristique) passe tel quel : le prompt change en base
         indépendamment du déploiement du service. Écartés (journal) : « c » absent du jeu, id de
@@ -431,6 +431,10 @@ class CaracterisationProduitGenerator:
                 self._log(f"[FORMAT] caractéristique {id_carac} absente du jeu : écartée")
                 continue
             base = {"id_caracteristique": id_carac, "nom-caracteristique": carac.get("nom", "")}
+            # Preuve « p » (quelques mots du texte, ou « défaut » pour État du matériel) : colonne preuve_litterale
+            preuve = item.get("p")
+            if isinstance(preuve, str) and preuve.strip():
+                base["preuve-litterale"] = preuve.strip()
 
             if re.match(r'.*text.*', str(carac.get("type", "")), re.IGNORECASE):
                 if "v" in item:
@@ -542,7 +546,7 @@ class CaracterisationProduitGenerator:
         Caractérise un produit via le LLM
         
         Args:
-            retour_test: test du prompt (source=test) : reçoit reasoning_content et usage de DeepSeek ;
+            retour_test: test du prompt (source=test) : reçoit content (réponse brute), reasoning_content et usage de DeepSeek ;
                 la réflexion est alors désactivée et le suivi LLM part en process 9 (ID_PROCESS_TEST)
 
         Returns:
@@ -596,6 +600,8 @@ class CaracterisationProduitGenerator:
             raise Exception(f"Erreur API DeepSeek: {result.get('error')}")
         
         if retour_test is not None:
+            # Réponse brute : distinguer une erreur du LLM d'un écart de la conversion (journal [FORMAT])
+            retour_test["content"] = result.get("content")
             retour_test["reasoning_content"] = getattr(response_obj.choices[0].message, "reasoning_content", None)
             # exclude_unset : usage tel que DeepSeek le renvoie, sans les champs OpenAI absents (à None)
             retour_test["usage"] = response_obj.usage.model_dump(exclude_unset=True)
@@ -848,9 +854,8 @@ class CaracterisationProduitGenerator:
         Post-traitement d'une caractérisation produit, sans appel LLM : convertit le format
         court du prompt, retire les valeurs nulles, corrige les IDs incohérents et vérifie les
         valeurs textuelles (caracteristique/new-value/get appelé au plus une fois).
-        Perdu avec le format court (prompt 100 du 17/12/2026) : la preuve littérale (colonnes
-        preuve_litterale_cpb / _cpi vides), la réparation d'un ID par le nom et la justification
-        d'« État du matériel ».
+        Perdu avec le format court (prompt 100 du 17/12/2026) : la réparation d'un ID par le nom.
+        La preuve littérale vient de la clé « p » quand le prompt la demande.
 
         Returns:
             Liste des caractéristiques corrigée
