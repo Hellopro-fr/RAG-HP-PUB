@@ -209,18 +209,18 @@ async def test_archive_pending_local_tar_stands_as_run_tar(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_archive_gcs_fallback_tar_is_not_adopted_as_run_tar(monkeypatch, tmp_path):
-    # A780 Minor 9 (tâche 10) : le tar de crawl de GCS n'est plus rangé sous le run courant.
+async def test_archive_run_id_with_local_data_skips_gcs_fallback(monkeypatch, tmp_path):
+    # A780 C3 (T51) : données locales du run => voie fraîche, GCS jamais consulté (son tar
+    # de crawl vient d'un run antérieur).
     job = _finished_job(tmp_path, run_id=RUN_ID)
     m, archives = _archive_manager(monkeypatch, tmp_path, job)
     downloaded = tmp_path / "dl.tar.gz"
     downloaded.write_bytes(b"gcs-crawl-tar")
     m._retrieve_from_gcs_daemon = AsyncMock(return_value=str(downloaded))
     result = await m.archive_crawl(job)
-    assert result["archive_status"] == "already_in_gcs"
-    m._retrieve_from_gcs_daemon.assert_awaited_once_with("900")
-    assert not (archives / f"{RUN_NAME}.tar.gz").exists()
-    m._record_run_archive.assert_not_awaited()
+    assert result["archive_status"] == "pending_upload"
+    m._retrieve_from_gcs_daemon.assert_not_awaited()
+    assert (archives / "900.tar.gz").exists()
 
 
 # I1 : le marqueur run_archive_pending est posé, puis relu, AVANT toute copie d'un tar par run.
@@ -317,9 +317,9 @@ async def test_marker_skipped_when_blob_absent(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_gcs_fallback_never_publishes_and_frees_the_downloaded_tar(monkeypatch, tmp_path):
-    """Minor 10, puis A780 Minor 9 (tâche 10) : la voie GCS ne publie plus de tar par run ;
-    le tar téléchargé est libéré et le crawl marqué archivé."""
-    job = _finished_job(tmp_path, run_id=RUN_ID)
+    """Minor 10, A780 Minor 9, puis C3 (T51) : seul un job sans run_id prend le repli GCS ;
+    il ne publie aucun tar par run, libère le tar téléchargé et marque le crawl archivé."""
+    job = _finished_job(tmp_path)
     m, archives = _arm_route(monkeypatch, tmp_path, "gcs", job)
     m._publish_run_archive = MagicMock(side_effect=OSError("disk full (test)"))
     result = await m.archive_crawl(job)
@@ -327,6 +327,90 @@ async def test_gcs_fallback_never_publishes_and_frees_the_downloaded_tar(monkeyp
     m._publish_run_archive.assert_not_called()
     m.cleanup_temp_download.assert_called_once_with("900")
     m._mark_as_archived.assert_awaited_once_with("900")
+
+
+# A780 C3 (T51) : crawl à run_id SANS données locales (stash ou nettoyage passés).
+
+def _job_without_data(tmp_path, datasets_dir=False, **extra):
+    storage = tmp_path / "storage"
+    storage.mkdir(parents=True, exist_ok=True)
+    (storage / "crawler.log").write_text("log", encoding="utf-8")
+    if datasets_dir:
+        (storage / "storage" / "datasets").mkdir(parents=True, exist_ok=True)
+    job = {"crawl_id": "900", "status": "finished", "domain": "x.fr",
+           "storage_path": str(storage), "run_id": RUN_ID}
+    job.update(extra)
+    return job
+
+
+def _gcs_present(m, tmp_path):
+    downloaded = tmp_path / "dl.tar.gz"
+    downloaded.write_bytes(b"gcs-crawl-tar-of-an-older-run")
+    m._retrieve_from_gcs_daemon = AsyncMock(return_value=str(downloaded))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("datasets_dir,final_count", [
+    (False, 3), (True, 3), (False, None),
+], ids=["datasets_absent", "datasets_empty", "counter_missing"])
+async def test_archive_run_id_data_lost_answers_410(monkeypatch, tmp_path, datasets_dir, final_count):
+    extra = {} if final_count is None else {"final_urls_crawled": final_count}
+    job = _job_without_data(tmp_path, datasets_dir=datasets_dir, **extra)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    _gcs_present(m, tmp_path)
+    with pytest.raises(HTTPException) as exc_info:
+        await m.archive_crawl(job)
+    assert exc_info.value.status_code == 410
+    assert exc_info.value.detail == {"error_code": "run_data_lost", "crawl_id": "900",
+                                     "run_id": RUN_ID, "run_archive_state": "missing"}
+    m._mark_as_archived.assert_not_awaited()
+    m._retrieve_from_gcs_daemon.assert_not_awaited()
+    assert _files(archives) == []
+
+
+@pytest.mark.asyncio
+async def test_archive_run_id_dead_letter_answers_410_with_state(monkeypatch, tmp_path):
+    job = _job_without_data(tmp_path, final_urls_crawled=3)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    _gcs_present(m, tmp_path)
+    (archives / "dead_letter").mkdir()
+    (archives / "dead_letter" / f"{RUN_NAME}.tar.gz").write_bytes(b"run-tar")
+    with pytest.raises(HTTPException) as exc_info:
+        await m.archive_crawl(job)
+    assert exc_info.value.status_code == 410
+    assert exc_info.value.detail["run_archive_state"] == "dead_letter"
+    m._mark_as_archived.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_archive_run_id_zero_results_takes_fresh_route(monkeypatch, tmp_path):
+    job = _job_without_data(tmp_path, final_urls_crawled=0)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    _gcs_present(m, tmp_path)
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == "pending_upload"
+    m._retrieve_from_gcs_daemon.assert_not_awaited()
+    assert (archives / "900.tar.gz").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where,status", [
+    ("uploaded", "already_in_gcs"), ("local", "pending_upload"),
+], ids=["run_tar_uploaded", "run_tar_local"])
+async def test_archive_run_id_run_tar_marks_archived_without_gcs(monkeypatch, tmp_path, where, status):
+    extra = {"final_urls_crawled": 3}
+    if where == "uploaded":
+        extra["run_archive"] = RUN_NAME
+    job = _job_without_data(tmp_path, **extra)
+    m, archives = _archive_manager(monkeypatch, tmp_path, job)
+    _gcs_present(m, tmp_path)
+    if where == "local":
+        (archives / f"{RUN_NAME}.tar.gz").write_bytes(b"run-tar")
+    result = await m.archive_crawl(job)
+    assert result["archive_status"] == status
+    m._mark_as_archived.assert_awaited_once_with("900")
+    m._retrieve_from_gcs_daemon.assert_not_awaited()
+    assert not (archives / "900.tar.gz").exists()
 
 
 @pytest.mark.asyncio

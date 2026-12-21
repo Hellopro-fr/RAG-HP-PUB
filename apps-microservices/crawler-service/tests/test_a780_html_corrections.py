@@ -236,7 +236,8 @@ async def test_pending_tar_older_than_the_run_is_not_adopted(monkeypatch, tmp_pa
     assert result["archive_status"] == "pending_upload"
     assert not (archives / f"{RUN_NAME}.tar.gz").exists()
     m._record_run_archive.assert_not_awaited()
-    m._mark_as_archived.assert_awaited_once_with("900")
+    m._mark_as_archived.assert_not_awaited()
+    assert tar.read_bytes() == b"older-run-tar"  # A780 C3 (T51) : jamais écrasé
     assert (f"RUN_ARCHIVE_NOT_ADOPTED crawl_id=900 run_id={RUN_ID} "
             f"source=pending_local") in caplog.text
 
@@ -256,7 +257,7 @@ async def test_pending_tar_from_the_run_start_is_adopted(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_gcs_fallback_tar_is_not_adopted(monkeypatch, tmp_path, caplog):
-    job = _finished_job(tmp_path)
+    job = {k: v for k, v in _finished_job(tmp_path).items() if k != "run_id"}
     m, archives = _archive_manager(monkeypatch, tmp_path, job)
     downloaded = tmp_path / "dl.tar.gz"
     downloaded.write_bytes(b"gcs-crawl-tar")
@@ -267,4 +268,4 @@ async def test_gcs_fallback_tar_is_not_adopted(monkeypatch, tmp_path, caplog):
     m._record_run_archive.assert_not_awaited()
     m.cleanup_temp_download.assert_called_once_with("900")
     m._mark_as_archived.assert_awaited_once_with("900")
-    assert f"RUN_ARCHIVE_NOT_ADOPTED crawl_id=900 run_id={RUN_ID} source=gcs" in caplog.text
+    assert "RUN_ARCHIVE_NOT_ADOPTED" not in caplog.text

@@ -3099,6 +3099,15 @@ class CrawlerManager:
                             logger.warning(
                                 f"RUN_ARCHIVE_NOT_ADOPTED crawl_id={crawl_id} "
                                 f"run_id={job_info['run_id']} source=pending_local")
+                            # A780 C3 (T51) : tar en attente d'un AUTRE run => crawl NON marqué
+                            # archivé ; le BO saute pending_upload et réessaie au cron suivant
+                            # (3_archive_eligible_domains.php). Le tar en attente n'est jamais
+                            # écrasé : upload_daemon.sh fait cp puis rm du même fichier.
+                            return {
+                                "crawl_id": crawl_id,
+                                "archive_status": "pending_upload",
+                                "archive_size_bytes": archive_size,
+                            }
                     await self._mark_as_archived(crawl_id)
                     return {
                         "crawl_id": crawl_id,
@@ -3106,10 +3115,41 @@ class CrawlerManager:
                         "archive_size_bytes": archive_size,
                     }
 
+                # A780 C3 (T51) : un crawl à run_id ne prend jamais le repli GCS (son tar de
+                # crawl peut venir d'un run antérieur) ; il n'est marqué archivé sans tar frais
+                # que si le tar de CE run existe ; données perdues => 410, hors du try ci-dessous
+                # (son except avalerait l'erreur et produirait un tar squelette).
+                run_route = None
+                if job_info.get("run_id"):
+                    run_route = self._run_archive_route(crawl_id, job_info, job_storage_path)
+                    if run_route == "data_lost":
+                        run_state = self._previous_run_archive_state(crawl_id, job_info)
+                        logger.warning(
+                            f"RUN_DATA_LOST crawl_id={crawl_id} run_id={job_info['run_id']} "
+                            f"final_urls_crawled={job_info.get('final_urls_crawled')} "
+                            f"run_archive_state={run_state}")
+                        raise HTTPException(
+                            status_code=status.HTTP_410_GONE,
+                            detail={"error_code": "run_data_lost", "crawl_id": crawl_id,
+                                    "run_id": job_info["run_id"], "run_archive_state": run_state},
+                        )
+                    if run_route in ("run_tar_local", "run_tar_uploaded"):
+                        await self._mark_as_archived(crawl_id)
+                        logger.info(f"Archive for '{crawl_id}': run tar of run {job_info['run_id']} "
+                                    f"already {run_route}; status corrected to 'archived'.")
+                        return {
+                            "crawl_id": crawl_id,
+                            "archive_status": "pending_upload" if run_route == "run_tar_local" else "already_in_gcs",
+                            "archive_size_bytes": None,
+                        }
+
                 # GCS fallback: if local archive is gone, check if it was already uploaded to GCS.
                 # This handles legacy crawls stuck at 'finished' due to a previous bug where
                 # _mark_as_archived was never called, but the archive was created and uploaded.
                 try:
+                    if run_route == "fresh":
+                        logger.info(f"Archive for '{crawl_id}': run_id crawl, GCS fallback skipped (A780 C3).")
+                        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run_id crawl: fresh route")
                     if job_info.get("gcs_tar_stale"):
                         # A456 (spec 4.9): crawls/<id> predates this dropData start; do
                         # not answer already_in_gcs, re-tar (the upload daemon's cp
@@ -3474,6 +3514,28 @@ class CrawlerManager:
         if os.path.exists(local):
             return local, False
         return await self._retrieve_from_gcs_daemon(name), True
+
+    def _run_archive_route(self, crawl_id: str, job_info: dict, job_storage_path: str) -> str:
+        """A780 C3 (T51) : voie d'archive d'un crawl `finished` qui porte un run_id.
+
+        'fresh' : données locales dans storage/datasets (même test que start_crawl), ou
+        run fini à 0 résultat (final_urls_crawled == 0 : tar squelette) ; le repli GCS est
+        sauté, son tar de crawl pouvant venir d'un run antérieur.
+        'run_tar_local' / 'run_tar_uploaded' : pas de données locales, mais le tar de CE run
+        est en attente ou enregistré (_previous_run_archive_state) : le run est archivé.
+        'data_lost' : le run avait des données (final_urls_crawled > 0, ou compteur absent)
+        et elles ne sont nulle part ; archive_crawl rend 410 run_data_lost."""
+        datasets_dir = os.path.join(job_storage_path, "storage", "datasets")
+        if os.path.isdir(datasets_dir) and len(os.listdir(datasets_dir)) > 0:
+            return "fresh"
+        state = self._previous_run_archive_state(crawl_id, job_info)
+        if state == "local":
+            return "run_tar_local"
+        if state == "uploaded":
+            return "run_tar_uploaded"
+        if job_info.get("final_urls_crawled") == 0:
+            return "fresh"
+        return "data_lost"
 
     async def _mark_as_archived(self, crawl_id: str):
         """Updates job status to 'archived' in Redis to prevent double-archiving.
