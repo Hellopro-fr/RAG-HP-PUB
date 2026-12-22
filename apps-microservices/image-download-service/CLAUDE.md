@@ -61,6 +61,8 @@ image-download-service/
 - Images stored at `/data/images/{domain}/produit-{2|3}/{shard}/{shard}/{shard}/`.
 - Delta sync: tracks synced vs unsynced products per domain.
 - NFS lock for concurrent access safety.
+- Memory (A970, container limit 2 GB): the libvips operation cache is off (`pyvips.cache_set_max(0)` in `image_processor.py`), and an image whose decoding would need more than `MAX_DECODE_MEMORY` is refused before decoding (progressive JPEG, interlaced PNG, GIF only; `estimate_decode_memory()`). The refusal goes to the errors file, the other images of the product are kept. Change `MAX_DECODE_MEMORY` together with the limit in `docker-compose.yml`.
+- A `redelivered` message (its container died before the ack) is not processed at once: in the 3 consumers it counts as a failed attempt, goes through the retry queue (30 s), then to the DLQ after `MAX_RETRIES`. A redeployment also sets this flag, so never discard on the first redelivery.
 
 ## Dependencies on Other Services
 
