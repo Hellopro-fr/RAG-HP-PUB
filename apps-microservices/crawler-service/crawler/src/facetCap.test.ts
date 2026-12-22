@@ -41,3 +41,8 @@ test("a WordPress ?page_id=N is not a facet variant: never recorded, never cappe
     assert.equal(isOverCap(m, "https://x.fr/?page_id=41&min_price=3", 2), true);
     assert.equal(isOverCap(m, "https://x.fr/?min_price=3", 2), true);
 });
+test("plugin-named list pages do not count as facet variants", () => {
+    assert.equal(variantSignature("https://x.fr/c/?product-page=2"), "");
+    assert.equal(variantSignature("https://x.fr/c/?pg=124"), "");
+    assert.equal(variantSignature("https://x.fr/c/?sf_paged=7&min_price=1"), "min_price=1");
+});

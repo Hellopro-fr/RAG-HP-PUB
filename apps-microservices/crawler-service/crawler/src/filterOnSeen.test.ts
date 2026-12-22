@@ -57,3 +57,12 @@ test("filterParamCollapseTarget: a WordPress ?page_id=N link is a page, not a fi
         baseKeyAbsent("https://x.fr/?page_id=5"),
     );
 });
+test("filterParamCollapseTarget: plugin-named list pages (product-page, pg, sf_paged) are pagination", () => {
+    const s = new Set<string>([ baseKeyAbsent("https://x.fr/c/"), baseKeyAbsent("https://x.fr/c/?pg=2") ]);
+    for (const q of ["product-page=2", "pg=124", "sf_paged=7", "PG=3"]) {
+        assert.equal(filterParamCollapseTarget(`https://x.fr/c/?${q}`, s), null, q);
+    }
+    // Still filters: a page size, a sort on top of a list page.
+    assert.equal(filterParamCollapseTarget("https://x.fr/c/?products-per-page=12", s), baseKeyAbsent("https://x.fr/c/"));
+    assert.equal(filterParamCollapseTarget("https://x.fr/c/?pg=2&orderby=price", s), baseKeyAbsent("https://x.fr/c/?pg=2"));
+});
