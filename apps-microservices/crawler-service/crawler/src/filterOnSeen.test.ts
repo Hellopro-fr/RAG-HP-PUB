@@ -47,3 +47,13 @@ test("isFilterParam agrees with filterParamCollapseTarget", () => {
         assert.equal(isFilterParam(u, seen), filterParamCollapseTarget(u, seen) !== null);
     }
 });
+test("filterParamCollapseTarget: a WordPress ?page_id=N link is a page, not a filter", () => {
+    const s = new Set<string>([ baseKeyAbsent("https://x.fr/"), baseKeyAbsent("https://x.fr/?page_id=5") ]);
+    assert.equal(filterParamCollapseTarget("https://x.fr/?page_id=328", s), null);
+    assert.equal(filterParamCollapseTarget("https://x.fr/?PAGE_ID=328", s), null);
+    // A real filter on top of a page_id still collapses onto that page, never onto the homepage.
+    assert.equal(
+        filterParamCollapseTarget("https://x.fr/?page_id=5&orderby=price", s),
+        baseKeyAbsent("https://x.fr/?page_id=5"),
+    );
+});

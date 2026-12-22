@@ -5,6 +5,15 @@
 export const PAGINATION_PARAMS = ["page", "p", "paged", "start", "offset"];
 
 /**
+ * Query keys whose VALUE names the page itself, not a view of it: WordPress "plain" links
+ * (`/?page_id=328`). Dropping one yields the homepage, a different page, so these keys are never
+ * a filter (`filterOnSeen`) nor a facet variant (`variantSignature`).
+ *
+ * Kept apart from PAGINATION_PARAMS because `canonicalBase` gives that list its own meaning.
+ */
+export const CONTENT_ID_PARAMS: readonly string[] = ["page_id"];
+
+/**
  * The query keys `DetectionLangueClient.extractLanguageQueryParam` can elect — hence the exact
  * set the `?lang=fr` propagation can inject, and the set the `?`-machinery must never remove:
  * stripping one mid-crawl undoes the propagation on the session-i18n sites it rescues.
@@ -29,11 +38,11 @@ export const pathBaseKey = (url: string): string => {
     try { const u = new URL(url); return u.origin + u.pathname; } catch { return url; }
 };
 
-/** Sorted query string, pagination params removed. Parse-fail -> "". */
+/** Sorted query string, pagination and content-id params removed. Parse-fail -> "". */
 export const variantSignature = (url: string): string => {
     try {
         const u = new URL(url);
-        for (const p of PAGINATION_PARAMS) u.searchParams.delete(p);
+        for (const p of [...PAGINATION_PARAMS, ...CONTENT_ID_PARAMS]) u.searchParams.delete(p);
         u.searchParams.sort();
         return u.searchParams.toString();
     } catch { return ""; }

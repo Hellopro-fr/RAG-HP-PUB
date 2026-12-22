@@ -4,8 +4,9 @@
  * Meaningful-optional params (lang/currency/...) AND pagination params (page/paged/...)
  * never trigger — removing a pagination param would collapse page 2+ onto the seen
  * page 1 and drop real content (parity with facetCap's variantSignature exclusion).
+ * Same for content-id params (page_id): `/?page_id=328` minus page_id is the homepage.
  */
-import { baseKeyWithout, baseKeyAbsent, PAGINATION_PARAMS } from "./urlBase.js";
+import { baseKeyWithout, baseKeyAbsent, PAGINATION_PARAMS, CONTENT_ID_PARAMS } from "./urlBase.js";
 
 export const MEANINGFUL_OPTIONAL_PARAMS = ["lang", "hl", "devise", "currency", "region"];
 
@@ -15,7 +16,7 @@ export const filterParamCollapseTarget = (url: string, seenBases: Set<string>): 
     let params: string[];
     try { params = Array.from(new URL(url).searchParams.keys()); } catch { return null; }
     const self = baseKeyAbsent(url);
-    const allow = new Set([...MEANINGFUL_OPTIONAL_PARAMS, ...PAGINATION_PARAMS].map((s) => s.toLowerCase()));
+    const allow = new Set([...MEANINGFUL_OPTIONAL_PARAMS, ...PAGINATION_PARAMS, ...CONTENT_ID_PARAMS].map((s) => s.toLowerCase()));
     for (const p of params) {
         if (allow.has(p.toLowerCase())) continue;
         const b = baseKeyWithout(url, p);
