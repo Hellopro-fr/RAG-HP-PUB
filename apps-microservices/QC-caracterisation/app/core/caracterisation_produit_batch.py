@@ -1,11 +1,20 @@
 """
-Caractérisation produit BO par lots (Message Batches Claude) — phase de test.
+Caractérisation produit BO par lots (Message Batches Claude Haiku 5.5) — étape PSI 15.
 
 Reçoit les catégories du 3e consumer (consumer_batch_bo), range leurs produits dans des
 fichiers de lot (entre CLAUDE_BATCH_MIN_REQUESTS et CLAUDE_BATCH_MAX_REQUESTS requêtes),
-crée chaque fichier chez Anthropic, puis enregistre les résultats en JSON sur le BO
-(caracterisation/produit_bo_batch_test). Rien n'est écrit dans _cpb, _cvpb, _hcpb ni
-process_status_ia ; aucun reset.
+crée chaque fichier chez Anthropic, puis enregistre chaque produit en base
+(caracterisation/produit_bo/save : _cpb, _cvpb), comme le chemin DeepSeek
+(generate_all_caracterisations_bo) : suivi PSI de l'étape 15, reset, done[], mails de fin,
+suivi LLM (process 30). Le PSI est relu puis réécrit à l'envoi d'un lot (lots[],
+envoi_termine) et à son retour (done[]) ; deux lots de la même catégorie au même instant
+peuvent encore s'écraser (accepté). Les lignes de la phase de test (10 produits figés,
+résultats en JSON sur le BO, sans PSI) restent en commentaire.
+
+Fin d'une catégorie : chaque lot écrit d'abord son bilan de la catégorie dans son manifeste,
+puis lit les autres lots de la catégorie (process_data["lots"] du PSI). Le dernier lot fini
+envoie le mail de succès ou d'erreur ; deux lots finis au même instant peuvent l'envoyer
+tous les deux, jamais aucun.
 
 Réutilise le cœur DeepSeek (CaracterisationProduitGenerator) : même prompt
 (_construire_prompt), même analyse de réponse (_analyser_reponse), même post-traitement
@@ -108,6 +117,7 @@ class EtatCategorie:
     """Catégorie dont des produits attendent encore leur lot : messages à acquitter, produits restants."""
     poignees: List[Any] = field(default_factory=list)
     restants: Set[str] = field(default_factory=set)
+    process_data: Dict[str, Any] = field(default_factory=dict)  # PSI de l'étape 15 : done[], lots[]
 
     @property
     def envoyee(self) -> bool:
@@ -123,15 +133,19 @@ def repartir(
     """
     Ajoute les produits d'une catégorie (entière) au fichier ouvert.
 
-    Au-delà de `maximum`, le fichier part à `maximum` et le reste ouvre le fichier suivant ;
-    dès que `minimum` est atteint, le fichier part. Le fichier encore ouvert part à
-    l'inactivité (vider_si_inactif).
+    Une catégorie qui tient dans `maximum` reste dans un seul lot : si elle ferait déborder
+    le fichier ouvert, celui-ci part d'abord. Au-delà de `maximum`, le fichier part à
+    `maximum` et le reste ouvre le fichier suivant ; dès que `minimum` est atteint, le
+    fichier part. Le fichier encore ouvert part à l'inactivité (vider_si_inactif).
 
     Returns:
         Tuple (fichiers prêts à envoyer, nouveau fichier ouvert)
     """
-    courant = list(ouvert) + list(nouveaux)
     prets = []
+    if ouvert and len(ouvert) + len(nouveaux) > maximum and len(nouveaux) <= maximum:
+        prets.append(list(ouvert))
+        ouvert = []
+    courant = list(ouvert) + list(nouveaux)
     while len(courant) >= maximum:
         prets.append(courant[:maximum])
         courant = courant[maximum:]
@@ -274,11 +288,15 @@ def _nouvel_id_lot() -> str:
 
 
 class CaracterisationProduitBatch:
-    """Caractérisation produit BO par lots Claude (test : résultats en JSON sur le BO)."""
+    """Caractérisation produit BO par lots Claude (étape 15 : _cpb / _cvpb, PSI, mails)."""
 
     PROMPT_CARACTERISATION_ID = CaracterisationProduitGenerator.PROMPT_CARACTERISATION_ID
     ETAPE_BO = CaracterisationProduitGenerator.ETAPE_BO
-    PREFIXE_MAIL = "[TEST lot Haiku]"
+    ID_PROCESS = CaracterisationProduitGenerator.ID_PROCESS
+    # PREFIXE_MAIL = "[TEST lot Haiku]"  # phase de test
+    PREFIXE_MAIL = "[Lot Haiku]"
+    # Manifeste d'un lot encore en cours pour ses catégories pas encore enregistrées
+    ETATS_EN_COURS = ("preparation", "envoye", "fini")
     PAS_INACTIVITE_S = 5.0
     PAS_PLACE_S = 30.0
     MAX_ESSAIS_ENREGISTREMENT = 10
@@ -348,14 +366,14 @@ class CaracterisationProduitBatch:
         catégorie sont partis chez Anthropic, `echouer(exc)` si leur fichier n'a pas pu
         être créé. Lève une exception si la préparation échoue (retry / DLQ au consumer).
         """
-        if is_reset:
-            logger.info(f"[CAT-{id_categorie}] is_reset ignoré : pas de reset en mode test lot")
+        # if is_reset:
+        #     logger.info(f"[CAT-{id_categorie}] is_reset ignoré : pas de reset en mode test lot")  # phase de test
         if await self._rattacher_si_connue(id_categorie, poignee):
             return
 
-        elements = await self._preparer(id_categorie)
+        elements, process_data = await self._preparer(id_categorie, is_reset)
         if not elements:
-            logger.info(f"[CAT-{id_categorie}] aucun produit déjà caractérisé : message acquitté")
+            logger.info(f"[CAT-{id_categorie}] aucun produit à caractériser : message acquitté")
             await self._acquitter(poignee, id_categorie)
             return
 
@@ -364,7 +382,7 @@ class CaracterisationProduitBatch:
             if await self._rattacher_si_connue(id_categorie, poignee):
                 return
             self._categories[id_categorie] = EtatCategorie(
-                poignees=[poignee], restants={e.custom_id for e in elements})
+                poignees=[poignee], restants={e.custom_id for e in elements}, process_data=process_data)
             prets, self._ouvert = repartir(
                 self._ouvert, elements, self.reglages.min_requetes, self.reglages.max_requetes)
             self._dernier_ajout = self.horloge()
@@ -402,25 +420,48 @@ class CaracterisationProduitBatch:
         except Exception as e:
             logger.warning(f"[CAT-{id_categorie}] renvoi du message impossible ({e.__class__.__name__}) : message relivré")
 
-    async def _preparer(self, id_categorie: str) -> List[Element]:
-        """Lectures BO (aucune écriture) et une requête par produit tiré (get forcé `test`)."""
+    async def _preparer(self, id_categorie: str, is_reset: bool = False) -> Tuple[List[Element], Dict[str, Any]]:
+        """
+        Lectures BO et une requête par produit pas encore caractérisé, comme le chemin DeepSeek :
+        PSI de l'étape 15 prêt (statut 3) sinon exception (DLQ et mail d'erreur au consumer),
+        reset si `is_reset`, produits du done[] écartés. Le PSI passe « en cours » à l'envoi.
+
+        Returns:
+            Tuple (requêtes, process_data du PSI avec lots[] remis à vide)
+        """
         info = await self.api_client.post("category", "info", "get", {"id_categorie": id_categorie})
         if not info:
             raise ValueError(f"Catégorie {id_categorie} non trouvée")
         prompt = await utils.get_prompt(self.PROMPT_CARACTERISATION_ID)
         if not prompt or not prompt.get("contenu_prompt"):
             raise Exception(f"Impossible de charger le prompt {self.PROMPT_CARACTERISATION_ID}")
-        caracteristiques_for_llm, _ = await self.generateur._charger_jeu(id_categorie, test=True)
+        process_data = await self.api_client.post(
+            "caracterisation", "process", "get",
+            {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo"}) or {}
+        if not process_data.get("can_start", False):
+            raise Exception(f"Processus BO peut pas commencer (statut PSI {process_data.get('status')})")
+        if is_reset:
+            logger.info(f"[CAT-{id_categorie}] RESET DU PROCESSUS BO")
+            await self.api_client.post(
+                "caracterisation", "process", "reset",
+                {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo"})
+            process_data = {}
+        process_data = {"done": list(process_data.get("done") or []), "lots": []}
+        # caracteristiques_for_llm, _ = await self.generateur._charger_jeu(id_categorie, test=True)  # phase de test : demi-jeu
+        caracteristiques_for_llm, _ = await self.generateur._charger_jeu(id_categorie)
+        # produits = await self.api_client.post(
+        #     "caracterisation", "produits_bo", "get",
+        #     {"id_categorie": id_categorie, "source": "bo", "test": 1})  # phase de test : 10 produits figés
         produits = await self.api_client.post(
             "caracterisation", "produits_bo", "get",
-            {"id_categorie": id_categorie, "source": "bo", "test": 1})
+            {"id_categorie": id_categorie, "source": "bo"})
         if produits is None:
             raise Exception(f"Produits BO indisponibles pour la catégorie {id_categorie}")
 
         nom_rubrique = info.get("nom_rubrique", "")
         description_categorie = info.get("description", "")
         elements: List[Element] = []
-        vus: Set[str] = set()
+        vus: Set[str] = set(process_data["done"])
         for produit in produits:
             id_produit = str(produit.get("id_produit", ""))
             if not id_produit or id_produit in vus:
@@ -434,7 +475,7 @@ class CaracterisationProduitBatch:
             custom_id = custom_id_produit(id_categorie, id_produit)
             elements.append(Element(id_categorie, id_produit, custom_id, construire_requete(
                 custom_id, prompt_text, f"{titre} {description}", self.reglages)))
-        return elements
+        return elements, process_data
 
     # ---------------------------------------------------------------- envoi d'un fichier
 
@@ -448,18 +489,29 @@ class CaracterisationProduitBatch:
         await self._envoyer(fichier)
 
     async def _envoyer(self, fichier: List[Element]) -> None:
-        """Crée le lot d'un fichier (un à la fois par pod), puis acquitte les catégories complètes."""
-        async with self._verrou_creation:
-            cree = await self._creer_lot(fichier)
-        if cree:
-            await self._marquer_envoyes(fichier)
-
-    async def _creer_lot(self, fichier: List[Element]) -> bool:
         """
-        Attend une place sous le plafond, écrit le manifeste sur le BO, crée le lot (jamais
-        rejoué par le SDK : max_retries=0), puis publie son suivi. Une erreur de création,
-        même réseau ou 5xx, compte comme un échec : un lot créé quand même est payé en double
-        (environ 0,09 $ pour 50 requêtes), mais aucune catégorie n'est perdue.
+        Crée le lot d'un fichier (un à la fois par pod), l'inscrit dans le PSI de ses catégories,
+        publie son suivi, puis acquitte les catégories complètes. Un suivi lu avant l'inscription
+        verrait une catégorie sans ce lot ; un message acquitté avant le suivi ne serait pas
+        relivré si le pod s'arrête entre les deux.
+        """
+        async with self._verrou_creation:
+            manifeste = await self._creer_lot(fichier)
+        if manifeste:
+            a_acquitter = await self._marquer_envoyes(fichier, manifeste["id_lot"])
+            await self._publier_premier_suivi(manifeste)
+            for poignee, id_categorie in a_acquitter:
+                await self._acquitter(poignee, id_categorie)
+
+    async def _creer_lot(self, fichier: List[Element]) -> Optional[Dict[str, Any]]:
+        """
+        Attend une place sous le plafond, écrit le manifeste sur le BO et crée le lot (jamais
+        rejoué par le SDK : max_retries=0). Une erreur de création, même réseau ou 5xx,
+        compte comme un échec : un lot créé quand même est payé en double (environ 0,09 $
+        pour 50 requêtes), mais aucune catégorie n'est perdue.
+
+        Returns:
+            Le manifeste du lot créé, None en cas d'échec
         """
         await self._attendre_place()
         manifeste = {
@@ -474,7 +526,7 @@ class CaracterisationProduitBatch:
         }
         if not await self._sauver_manifeste(manifeste):
             await self._echouer_fichier(fichier, EchecCreationLot("manifeste non enregistré sur le BO"))
-            return False
+            return None
         try:
             lot = await self._client().with_options(max_retries=0).messages.batches.create(
                 requests=[element.requete for element in fichier])
@@ -483,18 +535,18 @@ class CaracterisationProduitBatch:
             manifeste.update(etat="echec_creation", erreur=str(e))
             await self._sauver_manifeste(manifeste)
             await self._echouer_fichier(fichier, EchecCreationLot(str(e)))
-            return False
+            return None
         manifeste.update(etat="envoye", batch_id=lot.id, date_envoi=_maintenant_iso())
         await self._sauver_manifeste(manifeste)
         logger.info(f"Lot {manifeste['id_lot']} créé : {lot.id} ({len(fichier)} requête(s))")
-        await self._publier_premier_suivi(manifeste)
-        return True
+        # await self._publier_premier_suivi(manifeste)  # publié par _envoyer après l'inscription du lot dans le PSI
+        return manifeste
 
     async def _attendre_place(self) -> None:
         """Attend que les lots en cours chez Anthropic (manifestes « envoye », tous pods) passent sous le plafond."""
         while True:
             en_cours = await self.api_client.post(
-                "caracterisation", "produit_bo_batch_test", "manifest_list", {"etats": ["envoye"]})
+                "caracterisation", "produit_bo_batch", "manifest_list", {"etats": ["envoye"]})
             if isinstance(en_cours, list) and len(en_cours) < self.reglages.max_en_cours:
                 return
             nombre = len(en_cours) if isinstance(en_cours, list) else "inconnu"
@@ -513,28 +565,64 @@ class CaracterisationProduitBatch:
                 await asyncio.sleep(1)
         logger.error(f"Lot {manifeste['id_lot']} ({manifeste['batch_id']}) : suivi non publié ({derniere})")
         # Resté « envoye », ce lot sans suivi garderait sa place sous le plafond pour toujours.
-        manifeste.update(etat="suivi_non_publie", erreur=f"suivi non publié : {derniere}")
-        await self._sauver_manifeste(manifeste)
-        await self.mail_erreur(
-            next(iter(manifeste["categories"])),
-            f"lot {manifeste['id_lot']} ({manifeste['batch_id']}) créé, mais son suivi n'a pas pu être publié : "
-            f"résultats à récupérer à la main ({derniere})")
+        # manifeste.update(etat="suivi_non_publie", erreur=f"suivi non publié : {derniere}")
+        # await self._sauver_manifeste(manifeste)
+        # await self.mail_erreur(
+        #     next(iter(manifeste["categories"])),
+        #     f"lot {manifeste['id_lot']} ({manifeste['batch_id']}) créé, mais son suivi n'a pas pu être publié : "
+        #     f"résultats à récupérer à la main ({derniere})")  # phase de test : 1re catégorie seulement
+        await self._clore(suivi, "suivi_non_publie",
+                          f"lot créé, mais son suivi n'a pas pu être publié : résultats à récupérer à la main ({derniere})")
 
-    async def _marquer_envoyes(self, fichier: List[Element]) -> None:
-        """Retire les produits envoyés ; acquitte chaque catégorie dont tous les produits sont partis."""
+    async def _marquer_envoyes(self, fichier: List[Element], id_lot: str) -> List[Tuple[Any, str]]:
+        """
+        Retire les produits envoyés et inscrit le lot dans le PSI de ses catégories (lots[],
+        envoi_termine ; PSI « en cours »).
+
+        Returns:
+            Les messages des catégories dont tous les produits sont partis, à acquitter
+        """
         a_acquitter = []
+        a_inscrire = []
         async with self._verrou:
             for id_categorie in categories_du_fichier(fichier):
                 etat = self._categories.get(id_categorie)
                 if etat is None:
                     continue
                 etat.restants -= {e.custom_id for e in fichier if e.id_categorie == id_categorie}
+                etat.process_data["lots"] = list(etat.process_data.get("lots") or []) + [id_lot]
+                etat.process_data["envoi_termine"] = etat.envoyee
+                a_inscrire.append((id_categorie, {"lots": list(etat.process_data["lots"]),
+                                                  "envoi_termine": etat.envoyee}))
                 if etat.envoyee:
                     a_acquitter.extend((poignee, id_categorie) for poignee in etat.poignees)
                     del self._categories[id_categorie]
                     self._envoyees[id_categorie] = self.horloge()
-        for poignee, id_categorie in a_acquitter:
-            await self._acquitter(poignee, id_categorie)
+        for id_categorie, modifs in a_inscrire:
+            await self._maj_psi(id_categorie, modifs)
+        return a_acquitter
+
+    async def _maj_psi(
+        self,
+        id_categorie: str,
+        modifs: Optional[Dict[str, Any]] = None,
+        ajout_done: Optional[List[str]] = None
+    ) -> None:
+        """
+        PSI de l'étape 15 relu puis réécrit (statut 0) : lots[] / envoi_termine à l'envoi, done[]
+        au retour. Deux lots de la même catégorie au même instant peuvent s'écraser (accepté).
+        """
+        process_data = await self.api_client.post(
+            "caracterisation", "process", "get",
+            {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo"}) or {}
+        process_data = {k: v for k, v in process_data.items() if k not in ("can_start", "status")}
+        process_data.update(modifs or {})
+        done = list(process_data.get("done") or [])
+        done += [id_produit for id_produit in (ajout_done or []) if id_produit not in done]
+        process_data["done"] = done
+        await self.api_client.post(
+            "caracterisation", "process", "update",
+            {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo", "process_data": process_data})
 
     async def _echouer_fichier(self, fichier: List[Element], exc: Exception) -> None:
         """Fichier non créé : ses catégories sont oubliées et leurs messages repartent (retry puis DLQ)."""
@@ -580,49 +668,95 @@ class CaracterisationProduitBatch:
         async for entree in await self._client().messages.batches.results(batch_id):
             classes[entree.custom_id] = classer_resultat(entree)
 
-        enregistrees = set(suivi.get("categories_enregistrees", []))
-        anomalies: Dict[str, int] = {}
-        nb_traites = 0
+        # Phase de test : résultats de chaque catégorie en JSON sur le BO, un mail par lot en cas d'anomalie.
+        # enregistrees = set(suivi.get("categories_enregistrees", []))
+        # anomalies: Dict[str, int] = {}
+        # nb_traites = 0
+        # for id_categorie, ids_produits in manifeste["categories"].items():
+        #     if id_categorie in enregistrees:
+        #         continue
+        #     try:
+        #         _, jeu_carac_dict = await self.generateur._charger_jeu(id_categorie, test=True)
+        #     except Exception as e:
+        #         logger.error(f"Lot {id_lot} : jeu de la catégorie {id_categorie} indisponible ({e})")
+        #         continue
+        #     produits = []
+        #     for id_produit in ids_produits:
+        #         custom_id = custom_id_produit(id_categorie, id_produit)
+        #         classe = classes.get(custom_id) or {"custom_id": custom_id, "statut": "absent",
+        #                                             "stop_reason": None, "texte": "", "usage": None, "erreur": None}
+        #         produit = await self._produit_resultat(id_categorie, id_produit, classe, jeu_carac_dict)
+        #         if produit["statut"] != "ok":
+        #             anomalies[produit["statut"]] = anomalies.get(produit["statut"], 0) + 1
+        #         produits.append(produit)
+        #     nb_traites += len(produits)
+        #     reponse = await self.api_client.post("caracterisation", "produit_bo_batch_test", "save", {
+        #         "id_categorie": id_categorie,
+        #         "id_lot": id_lot,
+        #         "batch_id": batch_id,
+        #         "modele": manifeste.get("modele", self.reglages.modele),
+        #         "effort": manifeste.get("effort", self.reglages.effort),
+        #         "produits": produits,
+        #         "totaux": totaux(produits),
+        #     })
+        #     if isinstance(reponse, dict) and reponse.get("ok"):
+        #         enregistrees.add(id_categorie)
+        #     else:
+        #         logger.error(f"Lot {id_lot} : résultats de la catégorie {id_categorie} non enregistrés sur le BO")
+        #
+        # suivi["categories_enregistrees"] = [c for c in manifeste["categories"] if c in enregistrees]
+        # if anomalies and not manifeste.get("mail_envoye"):
+        #     await self.mail_erreur(
+        #         next(iter(manifeste["categories"])),
+        #         f"lot {id_lot} ({batch_id}) : {sum(anomalies.values())} requête(s) non abouties sur {nb_traites}",
+        #         {"statuts": anomalies, "categories": list(manifeste["categories"])})
+        #     manifeste["mail_envoye"] = True
+        # manquantes = [c for c in manifeste["categories"] if c not in enregistrees]
+
+        # Un produit non abouti n'est pas enregistré : le cron suivant le reprend (absent de _cpb / _cvpb).
+        fin = manifeste.setdefault("fin_categories", {})
         for id_categorie, ids_produits in manifeste["categories"].items():
-            if id_categorie in enregistrees:
+            if id_categorie in fin:
                 continue
             try:
-                _, jeu_carac_dict = await self.generateur._charger_jeu(id_categorie, test=True)
+                _, jeu_carac_dict = await self.generateur._charger_jeu(id_categorie)
             except Exception as e:
                 logger.error(f"Lot {id_lot} : jeu de la catégorie {id_categorie} indisponible ({e})")
                 continue
-            produits = []
+            bilan = {"nb": len(ids_produits), "enregistres": 0, "anomalies": 0, "statuts": {}, "cout_usd": 0.0}
+            ids_enregistres = []
             for id_produit in ids_produits:
                 custom_id = custom_id_produit(id_categorie, id_produit)
                 classe = classes.get(custom_id) or {"custom_id": custom_id, "statut": "absent",
                                                     "stop_reason": None, "texte": "", "usage": None, "erreur": None}
                 produit = await self._produit_resultat(id_categorie, id_produit, classe, jeu_carac_dict)
-                if produit["statut"] != "ok":
-                    anomalies[produit["statut"]] = anomalies.get(produit["statut"], 0) + 1
-                produits.append(produit)
-            nb_traites += len(produits)
-            reponse = await self.api_client.post("caracterisation", "produit_bo_batch_test", "save", {
-                "id_categorie": id_categorie,
-                "id_lot": id_lot,
-                "batch_id": batch_id,
-                "modele": manifeste.get("modele", self.reglages.modele),
-                "effort": manifeste.get("effort", self.reglages.effort),
-                "produits": produits,
-                "totaux": totaux(produits),
-            })
-            if isinstance(reponse, dict) and reponse.get("ok"):
-                enregistrees.add(id_categorie)
-            else:
-                logger.error(f"Lot {id_lot} : résultats de la catégorie {id_categorie} non enregistrés sur le BO")
+                await self._suivre_cout(produit, manifeste)
+                if produit["statut"] == "ok":
+                    # Liste vide : produit sans caractéristique (_cvpb), comme le chemin DeepSeek
+                    reponse = await self.api_client.post("caracterisation", "produit_bo", "save", {
+                        "id_categorie": id_categorie,
+                        "id_produit": id_produit,
+                        "caracteristiques": produit["caracteristiques"],
+                    })
+                    if reponse == False:
+                        produit["statut"] = "enregistrement_refuse"
+                if produit["statut"] == "ok":
+                    bilan["enregistres"] += 1
+                    ids_enregistres.append(id_produit)
+                else:
+                    bilan["anomalies"] += 1
+                    bilan["statuts"][produit["statut"]] = bilan["statuts"].get(produit["statut"], 0) + 1
+                    logger.warning(f"Lot {id_lot} : produit {id_produit} ({id_categorie}) non caractérisé : {produit['statut']}")
+                bilan["cout_usd"] += produit["cout_usd"]
+            bilan["cout_usd"] = round(bilan["cout_usd"], 6)
+            if ids_enregistres:
+                await self._maj_psi(id_categorie, ajout_done=ids_enregistres)
+            fin[id_categorie] = bilan
+            # Bilan écrit sur le BO avant de regarder les autres lots de la catégorie
+            await self._sauver_manifeste(manifeste)
+            await self._fin_categorie(id_categorie, manifeste)
 
-        suivi["categories_enregistrees"] = [c for c in manifeste["categories"] if c in enregistrees]
-        if anomalies and not manifeste.get("mail_envoye"):
-            await self.mail_erreur(
-                next(iter(manifeste["categories"])),
-                f"lot {id_lot} ({batch_id}) : {sum(anomalies.values())} requête(s) non abouties sur {nb_traites}",
-                {"statuts": anomalies, "categories": list(manifeste["categories"])})
-            manifeste["mail_envoye"] = True
-        manquantes = [c for c in manifeste["categories"] if c not in enregistrees]
+        manquantes = [c for c in manifeste["categories"] if c not in fin]
         if not manquantes:
             await self._clore(suivi, "termine")
             return
@@ -634,14 +768,91 @@ class CaracterisationProduitBatch:
         await self.publier_suivi(suivi, self.reglages.suivi_s)
 
     async def _clore(self, suivi: Dict[str, Any], etat: str, erreur: Optional[str] = None) -> None:
+        """Lot clos. En erreur, ses catégories pas encore enregistrées finissent en erreur (PSI 2)."""
         manifeste = suivi["manifeste"]
         manifeste["etat"] = etat
+        a_clore = []
         if erreur:
             manifeste["erreur"] = erreur
-            await self.mail_erreur(next(iter(manifeste["categories"])),
-                                   f"lot {manifeste['id_lot']} ({manifeste['batch_id']}) : {erreur}")
+            # await self.mail_erreur(next(iter(manifeste["categories"])),
+            #                        f"lot {manifeste['id_lot']} ({manifeste['batch_id']}) : {erreur}")  # phase de test
+            fin = manifeste.setdefault("fin_categories", {})
+            a_clore = [c for c in manifeste["categories"] if c not in fin]
+            for id_categorie in a_clore:
+                nb = len(manifeste["categories"][id_categorie])
+                fin[id_categorie] = {"nb": nb, "enregistres": 0, "anomalies": nb, "statuts": {etat: nb}, "erreur": erreur}
         await self._sauver_manifeste(manifeste)
+        for id_categorie in a_clore:
+            await self._fin_categorie(id_categorie, manifeste)
         logger.info(f"Lot {manifeste['id_lot']} ({manifeste['batch_id']}) : {etat}")
+
+    async def clore_en_echec(self, suivi: Dict[str, Any], raison: str) -> None:
+        """Suivi abandonné par le consumer : le lot et ses catégories finissent en erreur."""
+        await self._clore(suivi, "echec_suivi", raison)
+
+    async def _fin_categorie(self, id_categorie: str, manifeste: Dict[str, Any]) -> None:
+        """
+        Mail de fin si plus aucun lot de la catégorie n'est en cours : succès (PSI 1), ou erreur
+        (PSI 2) si un produit n'a pas abouti. Lots de la catégorie : lots[] de son PSI, écrit à
+        l'envoi, plus le lot courant ; aucune conclusion tant que tous ses produits ne sont pas partis.
+        """
+        process_data = await self.api_client.post(
+            "caracterisation", "process", "get",
+            {"id_categorie": id_categorie, "etape": self.ETAPE_BO, "source": "bo"}) or {}
+        if not process_data.get("envoi_termine", True):
+            return
+        ids_lots = list(dict.fromkeys(list(process_data.get("lots") or []) + [manifeste["id_lot"]]))
+        bilans = []
+        for id_lot in ids_lots:
+            lot = manifeste if id_lot == manifeste["id_lot"] else await self.api_client.post(
+                "caracterisation", "produit_bo_batch", "manifest_get", {"id_lot": id_lot})
+            if not isinstance(lot, dict):
+                logger.error(f"[CAT-{id_categorie}] manifeste {id_lot} illisible : fin de catégorie non conclue")
+                return
+            if id_categorie not in (lot.get("categories") or {}):
+                continue
+            bilan = (lot.get("fin_categories") or {}).get(id_categorie)
+            if bilan is None:
+                if lot.get("etat") in self.ETATS_EN_COURS:
+                    return
+                nb = len(lot["categories"][id_categorie])
+                bilan = {"nb": nb, "enregistres": 0, "anomalies": nb, "statuts": {lot.get("etat"): nb}}
+            bilans.append((id_lot, bilan))
+
+        enregistres = sum(b["enregistres"] for _, b in bilans)
+        anomalies = sum(b["anomalies"] for _, b in bilans)
+        if not anomalies:
+            await self.mail_succes(id_categorie, enregistres)
+            return
+        statuts: Dict[str, int] = {}
+        for _, b in bilans:
+            for statut, n in (b.get("statuts") or {}).items():
+                statuts[statut] = statuts.get(statut, 0) + n
+        erreurs = [b["erreur"] for _, b in bilans if b.get("erreur")]
+        await self.mail_erreur(
+            id_categorie,
+            f"{anomalies} produit(s) non caractérisé(s) sur {enregistres + anomalies}, repris au prochain lancement"
+            + (f" ; {' ; '.join(erreurs)}" if erreurs else ""),
+            {"statuts": statuts, "lots": [id_lot for id_lot, _ in bilans]})
+
+    async def _suivre_cout(self, produit: Dict[str, Any], manifeste: Dict[str, Any]) -> None:
+        """Suivi LLM d'une requête facturée (process 30, Claude au tarif par lots)."""
+        usage = produit.get("usage")
+        if not usage:
+            return
+        ok = produit["statut"] == "ok"
+        await self.api_client.log_llm_usage(
+            type_ia=4,
+            model=manifeste.get("modele", self.reglages.modele),
+            input_token=usage.get("input_tokens", 0) or 0,
+            output_token=usage.get("output_tokens", 0) or 0,
+            id_process=self.ID_PROCESS,
+            origine="qc-caracterisation",
+            etat=1 if ok else 2,
+            retour_erreur="" if ok else (produit.get("erreur") or produit["statut"]),
+            cache_hit_token=usage.get("cache_read_input_tokens", 0) or 0,
+            is_batch=True,
+        )
 
     async def _produit_resultat(
         self,
@@ -650,7 +861,7 @@ class CaracterisationProduitBatch:
         classe: Dict[str, Any],
         jeu_carac_dict: Dict[Any, Dict]
     ) -> Dict[str, Any]:
-        """Résultat d'un produit pour le JSON : réponse analysée et post-traitée si elle est complète."""
+        """Résultat d'un produit : réponse analysée et post-traitée si elle est complète."""
         produit = {
             "id_produit": id_produit,
             "custom_id": classe["custom_id"],
@@ -691,7 +902,7 @@ class CaracterisationProduitBatch:
     async def _sauver_manifeste(self, manifeste: Dict[str, Any]) -> bool:
         manifeste["date_maj"] = _maintenant_iso()
         reponse = await self.api_client.post(
-            "caracterisation", "produit_bo_batch_test", "manifest_save",
+            "caracterisation", "produit_bo_batch", "manifest_save",
             {"id_lot": manifeste["id_lot"], "manifest": manifeste})
         ok = isinstance(reponse, dict) and bool(reponse.get("ok"))
         if not ok:
@@ -699,12 +910,21 @@ class CaracterisationProduitBatch:
         return ok
 
     async def mail_erreur(self, id_categorie: str, message: str, detail: Optional[Dict[str, Any]] = None) -> None:
-        """Mail d'erreur de l'étape 15, sans mise à jour du statut PSI (paramètre `test`)."""
+        """Mail d'erreur de l'étape 15 : statut PSI 2, la catégorie est relancée par le cron suivant."""
         await self.api_client.post("caracterisation", "mail", "error", {
             "id_categorie": id_categorie,
             "etape": self.ETAPE_BO,
             "error_message": f"{self.PREFIXE_MAIL} {message}",
             "error_detail": detail or {},
             "tracking_file": "",
-            "test": 1,
+            # "test": 1,  # phase de test : statut PSI inchangé
+        })
+
+    async def mail_succes(self, id_categorie: str, total: int) -> None:
+        """Mail de succès de l'étape 15 (statut PSI 1), regroupé dans le récap quotidien."""
+        await self.api_client.post("caracterisation", "mail", "success", {
+            "id_categorie": id_categorie,
+            "etape": self.ETAPE_BO,
+            "tracking_file": "",
+            "total_processed": total,
         })

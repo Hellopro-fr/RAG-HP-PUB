@@ -47,7 +47,7 @@ class PoigneeMessage:
 
 
 class ConsumerBatchBO:
-    """Async Consumer de la caractérisation produit BO par lots Claude (phase de test).
+    """Async Consumer de la caractérisation produit BO par lots Claude (étape 15, lancée par le cron BO).
 
     Troisième consumer du service, indépendant de consumer (step 7) et de consumer_bo :
     - écoute sa propre routing key (qc.caracterisation_batch_bo.start), qu'aucun autre
@@ -205,9 +205,12 @@ class ConsumerBatchBO:
             if suivi["erreurs_suivi"] < CaracterisationProduitBatch.MAX_ERREURS_SUIVI:
                 await self.publier_suivi(suivi, settings.CLAUDE_BATCH_POLL_SECONDS)
             else:
-                await self.batch.mail_erreur(
-                    next(iter(manifeste.get("categories") or {}), ""),
-                    f"lot {id_lot} ({manifeste.get('batch_id')}) : suivi abandonné après {suivi['erreurs_suivi']} erreurs ({e})")
+                # await self.batch.mail_erreur(
+                #     next(iter(manifeste.get("categories") or {}), ""),
+                #     f"lot {id_lot} ({manifeste.get('batch_id')}) : suivi abandonné après {suivi['erreurs_suivi']} erreurs ({e})")  # phase de test
+                # Toutes les catégories du lot finissent en erreur (PSI 2), relancées par le cron suivant
+                await self.batch.clore_en_echec(
+                    suivi, f"suivi abandonné après {suivi['erreurs_suivi']} erreurs ({e})")
         await self._acquitter_message(message)
 
     async def _traiter(self, message: AbstractIncomingMessage, semaphore: asyncio.Semaphore, traitement):
