@@ -436,6 +436,7 @@ class HelloProAPIClient:
         retour_erreur: str = "",
         temperature: float = 0.9,
         cache_hit_token: int = 0,
+        is_batch: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """
         Enregistre l'utilisation LLM (coûts et tokens) dans la base de données
@@ -451,6 +452,7 @@ class HelloProAPIClient:
             retour_erreur: Message d'erreur si etat=2
             temperature: Température utilisée
             cache_hit_token: Tokens d'entrée lus en cache (DeepSeek : usage.prompt_cache_hit_tokens)
+            is_batch: requête Message Batches Claude : tarif par lots et « Batch » dans modele_hec
             
         Returns:
             La réponse de l'API ou None en cas d'erreur
@@ -468,6 +470,8 @@ class HelloProAPIClient:
             "temperature": temperature,
             "cache_hit_token": cache_hit_token,
         }
+        if is_batch:
+            data["is_batch"] = 1
         
         try:
             return await self.post(

@@ -11,7 +11,7 @@ QC pipeline step 7 (final) -- generates product characterizations via LLM for a 
   `caracterisation_produit.py`). `google-genai` et `openai` sont installés mais ce chemin-là
   n'est plus utilisé pour la caractérisation — mesuré sur 30 jours : 46 707 appels DeepSeek
   (`type_ia=2`, `id_process=30`), zéro appel Gemini depuis ce service.
-- LLM (test, caractérisation BO par lots) : **Claude Haiku 5.5** via Message Batches
+- LLM (caractérisation produit BO, étape 15) : **Claude Haiku 5.5** via Message Batches
   (`anthropic==0.116.0`, `caracterisation_produit_batch.py`) — voir la section dédiée.
 - Pydantic Settings, tenacity (retry), requests
 
@@ -35,7 +35,7 @@ QC-caracterisation/
   app/
     core/
       caracterisation_produit.py   # business logic (CaracterisationProduitGenerator)
-      caracterisation_produit_batch.py  # caractérisation BO par lots Claude (test)
+      caracterisation_produit_batch.py  # caractérisation BO par lots Claude (étape 15)
       api_client.py                # HelloPro API client
       credentials.py               # pydantic-settings config
       ConnexionManager.py
@@ -174,33 +174,42 @@ Deux garde-fous à ne pas retirer :
   stubbé. Un `MagicMock` est vrai en contexte booléen, donc une garde stubbée se croirait
   en heure pleine à toute heure et tous les tests de la boucle passeraient sur du vide.
 
-## Caractérisation produit BO par lots Claude (phase de test)
+## Caractérisation produit BO par lots Claude (étape 15)
 
-Comparer Claude Haiku 5.5 (Message Batches, -50 %) à DeepSeek sur des produits déjà
-caractérisés : les résultats vont en **JSON sur le BO**, jamais dans `_cpb`, `_cvpb`, `_hcpb`
-ni `process_status_ia`.
+L'étape PSI 15 (caractérisation produit BO) passe par **Claude Haiku 5.5** en Message Batches
+(-50 %), effort `medium`, prompt 100. Elle écrit comme le chemin DeepSeek : `caracterisation/produit_bo/save`,
+PSI de l'étape 15, mails de fin. Le chemin DeepSeek (`consumer_bo.py`) reste en place mais ne
+reçoit plus rien depuis la MEP BO `ticket_caracterisation_bo_lots_haiku_Hosana_BO`, qui publie
+l'étape 15 vers `qc.caracterisation_batch_bo.start` et renomme le champ API des manifestes en
+`produit_bo_batch` (ce service se déploie avant cette MEP). Le code de la phase de test (demi-jeu,
+10 produits figés, résultats en JSON sur le BO) reste en commentaire, marqué `# phase de test`.
 
-- **Entrée** : api-ingestion, service `caracterisation_batch_bo` -> routing key
-  `qc.caracterisation_batch_bo.start`, message `{"id_categorie", "source": "bo", "is_reset"}`.
-  `is_reset` est ignoré (aucun reset).
-- **Préparation** (`CaracterisationProduitBatch._preparer`, lectures seules) :
-  `category/info/get`, `utils.get_prompt("100")`, `_charger_jeu(test=True)` (le BO ne
-  renvoie que la première moitié du jeu final, arrondie au-dessus ; le post-traitement des
-  résultats recharge la même moitié), puis `caracterisation/produits_bo/get` avec
-  `"test": 1` (pour les 20 catégories du test du 14/12, le BO renvoie leurs 10 produits
-  figés ; sinon 5 produits à la plus longue description + 5 au hasard parmi les déjà
-  caractérisés). Aucun appel `process/*`.
+- **Entrée** : cron BO de l'étape 15, ou api-ingestion (service `caracterisation_batch_bo`) ->
+  routing key `qc.caracterisation_batch_bo.start`. Le consumer lit `id_categorie` et `is_reset`.
+- **Préparation** (`CaracterisationProduitBatch._preparer`) : `category/info/get`,
+  `utils.get_prompt("100")`, PSI de l'étape 15 (`process/get`, `source: bo`). `can_start` faux :
+  exception, puis DLQ et mail d'erreur (nouvel essai seulement sur une erreur passagère).
+  `is_reset` : `process/reset`, `done[]` vidé. Puis jeu complet (`_charger_jeu`) et
+  `caracterisation/produits_bo/get` ; les produits déjà dans `done[]` sont écartés. Aucun produit
+  à caractériser : message acquitté.
 - **Requête par produit** : le prompt de DeepSeek (`_construire_prompt`), sans message système
   ni `temperature` ; `output_config.effort`, réflexion adaptative par défaut ;
   `custom_id = c{id_categorie}_p{id_produit}`.
-- **Fichiers de lot** (`repartir`) : catégorie entière ajoutée au fichier ouvert ; au-delà de
-  `CLAUDE_BATCH_MAX_REQUESTS` le fichier part au maximum et le reste ouvre le suivant ; dès
-  `CLAUDE_BATCH_MIN_REQUESTS` il part ; sinon il part après `CLAUDE_BATCH_IDLE_SECONDS` sans
-  ajout. Au plus `CLAUDE_BATCH_MAX_IN_FLIGHT` lots en cours chez Anthropic, comptés sur les
+- **Fichiers de lot** (`repartir`) : une catégorie qui tient dans `CLAUDE_BATCH_MAX_REQUESTS`
+  reste dans un seul lot : si elle ferait déborder le fichier ouvert, celui-ci part d'abord. Une
+  catégorie plus grande remplit le fichier au maximum et le reste ouvre le suivant. Dès
+  `CLAUDE_BATCH_MIN_REQUESTS` le fichier part ; sinon il part après `CLAUDE_BATCH_IDLE_SECONDS`
+  sans ajout. Au plus `CLAUDE_BATCH_MAX_IN_FLIGHT` lots en cours chez Anthropic, comptés sur les
   manifestes `envoye` du BO (`manifest_list`), tous pods confondus : un lot de plus par pod est
   possible quand plusieurs pods créent au même instant.
+- **Envoi** (`_envoyer`) : création du lot -> inscription dans le PSI de ses catégories
+  (`_marquer_envoyes` : `lots[]`, `envoi_termine`, statut 0) -> publication du suivi ->
+  acquittement. Cet ordre parce qu'un suivi lu avant l'inscription verrait une catégorie sans ce
+  lot, et qu'un message acquitté avant le suivi ne serait pas relivré si le pod s'arrête entre les
+  deux. `_maj_psi` relit le PSI puis le réécrit (garde `done[]` / `lots[]` écrits par un autre
+  lot) ; deux lots de la même catégorie au même instant peuvent encore s'écraser (accepté).
 - **Acquittement** : le message d'une catégorie est acquitté quand tous ses produits sont partis
-  (lot créé). Échec de création : retry 30 s x3 puis DLQ et mail. Création jamais rejouée par le
+  (lot créé, inscrit dans le PSI, suivi publié). Échec de création : retry 30 s x3 puis DLQ et mail. Création jamais rejouée par le
   SDK (`max_retries=0`) ; toute erreur de création, même réseau ou 5xx, compte comme un échec
   (un lot créé quand même est payé en double, aucune catégorie n'est perdue). Un message relivré
   pour une catégorie en attente, ou partie depuis moins de 30 min sur le même pod, ne relance pas
@@ -210,27 +219,36 @@ ni `process_status_ia`.
   d'attente ; il revient dans `qc_caracterisation_batch_bo_suivi_queue` après
   `CLAUDE_BATCH_POLL_SECONDS`, où n'importe quel pod le traite, puis le republie tant que le lot
   n'est pas fini. Rien n'est gardé en mémoire : plusieurs pods peuvent tourner ensemble, un pod
-  arrêté ne perd aucun lot. 20 erreurs de suivi de suite : `echec_suivi` et mail.
-- **Manifeste** sur le BO (`caracterisation/produit_bo_batch_test/manifest_save`), écrit AVANT la
-  création : `preparation` -> `envoye` -> `fini` (lot terminé chez Anthropic, hors plafond) ->
-  `termine`, ou `echec_creation`, `echec_enregistrement`, `echec_suivi`, `suivi_non_publie`
-  (lot créé dont le suivi n'a pas pu être publié : mail, résultats à récupérer à la main).
-- **Résultats** : une sauvegarde par catégorie et par lot (`produit_bo_batch_test/save`) avec,
-  par produit, le statut (`ok`, `coupee`, `refus`, `expiree`, `erreur`, `json_illisible` — dont
-  NaN / Infinity —, `reponse_non_liste`...), les caractéristiques post-traitées
-  (`_analyser_reponse` + `_post_traiter`), l'usage et le coût au tarif lot. Une sauvegarde en
-  échec est retentée au suivi suivant pour les seules catégories manquantes, 10 fois au plus
-  (puis `echec_enregistrement` et mail). Pas de relance des requêtes non abouties ; un seul mail
-  d'anomalies par lot.
-- **Mails** : `caracterisation/mail/error` avec `"test": 1` (le BO n'y met pas à jour le statut
-  PSI), message préfixé `[TEST lot Haiku]`. Pas de mail de succès (étape 15).
+  arrêté ne perd aucun lot. 20 erreurs de suivi de suite : `echec_suivi` (`clore_en_echec`).
+- **Manifeste** sur le BO (`caracterisation/produit_bo_batch/manifest_save` ; lectures
+  `manifest_list`, `manifest_get`), écrit AVANT la création : `preparation` -> `envoye` -> `fini`
+  (lot terminé chez Anthropic, hors plafond) -> `termine`, ou `echec_creation`,
+  `echec_enregistrement`, `echec_suivi`, `suivi_non_publie` (lot créé dont le suivi n'a pas pu
+  être publié : résultats à récupérer à la main). Bilan de chaque catégorie dans `fin_categories`.
+- **Résultats** (`_traiter_resultats`) : produit `ok` (`_analyser_reponse` + `_post_traiter`) ->
+  `caracterisation/produit_bo/save` (liste vide = produit sans caractéristique, comme DeepSeek),
+  puis ajouté au `done[]` du PSI ; réponse `False` du BO : `enregistrement_refuse`. Autres statuts
+  (`coupee`, `refus`, `expiree`, `erreur`, `absent`, `json_illisible` — dont NaN / Infinity —,
+  `reponse_non_liste`, `erreur_post_traitement`) : rien d'enregistré, le produit est repris au cron
+  suivant. Chaque requête facturée passe au suivi LLM (`_suivre_cout` : `type_ia` 4, process 30,
+  `is_batch: 1` = tarif par lots). Le bilan de la catégorie est écrit sur le BO avant
+  `_fin_categorie`. Catégorie dont le jeu est indisponible : retentée au suivi suivant, 10 fois au
+  plus (puis `echec_enregistrement`).
+- **Fin de catégorie** (`_fin_categorie`) : rien tant que `envoi_termine` est faux. Sinon, lots de
+  la catégorie = `lots[]` du PSI + lot courant ; tant que l'un d'eux est en cours sans bilan pour
+  elle, rien. Puis aucune anomalie -> mail de succès (PSI 1) ; au moins une -> mail d'erreur
+  (PSI 2) avec les statuts. Lot clos en erreur (`echec_enregistrement`, `echec_suivi`,
+  `suivi_non_publie`) : ses catégories pas encore conclues passent par la même fin, en erreur.
+- **Mails** : `caracterisation/mail/error` (PSI 2, catégorie relancée par le cron suivant),
+  message préfixé `[Lot Haiku]` ; `caracterisation/mail/success` (PSI 1, récap quotidien).
 
-Réglages (`credentials.py`, valeurs du test) : `CLAUDE_BATCH_ENABLED=true`,
+Réglages (`credentials.py`) : `CLAUDE_BATCH_ENABLED=true`,
 `ANTHROPIC_API_KEY=""` (env, posée par DevSecOps), `CLAUDE_BATCH_MODEL=claude-haiku-5-5`,
-`CLAUDE_BATCH_EFFORT=medium`, `CLAUDE_BATCH_MAX_TOKENS=24000`, `CLAUDE_BATCH_MIN_REQUESTS=50`,
-`CLAUDE_BATCH_MAX_REQUESTS=100` (500 / 1000 après le test), `CLAUDE_BATCH_MAX_IN_FLIGHT=10`,
+`CLAUDE_BATCH_EFFORT=medium`, `CLAUDE_BATCH_MAX_TOKENS=24000`, `CLAUDE_BATCH_MIN_REQUESTS=500`,
+`CLAUDE_BATCH_MAX_REQUESTS=1000`, `CLAUDE_BATCH_MAX_IN_FLIGHT=10`,
 `CLAUDE_BATCH_IDLE_SECONDS=120`, `CLAUDE_BATCH_POLL_SECONDS=60`, `CLAUDE_BATCH_CACHE_TTL=""`,
-`CLAUDE_BATCH_PREFETCH=10` (au moins 2 x MIN / 10 : 100 avec 500 / 1000).
+`CLAUDE_BATCH_PREFETCH=100` (au moins 2 x MIN / 10). Valeurs du test (50 / 100 / 10) en
+commentaire. Une variable d'environnement `CLAUDE_BATCH_*` posée dans GKE remplace ces valeurs.
 
 ## Dependencies on Other Services
 
