@@ -9,6 +9,52 @@ logger = logging.getLogger(__name__)
 # Threshold: above this pixel count, delegate to pyvips for shrink-on-load
 LARGE_IMAGE_THRESHOLD = 50_000_000  # 50M pixels
 
+# A970: libvips keeps the last 100 operations in a cache, decoded images included. On progressive
+# JPEGs of 9449x9449 the process grew by about 1 GB per image and was killed at the second one
+# (container limit: 2 GB, docker-compose.yml). No operation is ever replayed here: keep none.
+pyvips.cache_set_max(0)
+
+# A970: memory one image may need to be decoded. Leaves room for the service itself under the
+# 2 GB container limit; to be raised or lowered together with that limit.
+MAX_DECODE_MEMORY = 1600 * 2**20
+
+
+def estimate_decode_memory(image) -> int:
+    """
+    Estimate, from the header only, the bytes libvips needs to decode an image.
+
+    Pixel count alone does not tell: libvips streams most formats (14400x14400 baseline JPEG:
+    76 MB measured), but holds the whole image for a progressive JPEG, an interlaced PNG or a
+    GIF. Ratios measured on 2026-12-23 (A970), libvips 8.18, within 5 %.
+
+    Args:
+        image: PIL image, opened but not loaded.
+
+    Returns:
+        Estimated bytes, 0 when the format is decoded as a stream.
+    """
+    width, height = image.size
+    pixels = width * height
+
+    if image.format in ('JPEG', 'MPO') and image.info.get('progressive'):
+        # Chroma subsampling: 3 samples per pixel in 4:4:4, 1.5 in 4:2:0, 4 in CMYK
+        components = getattr(image, 'layer', None)
+        if components:
+            h_max = max(c[1] for c in components)
+            v_max = max(c[2] for c in components)
+            samples = sum(c[1] * c[2] for c in components) / (h_max * v_max)
+        else:
+            samples = len(image.getbands())
+        return int(pixels * samples * 4.3)
+
+    if image.format == 'PNG' and image.info.get('interlace'):
+        return int(pixels * len(image.getbands()) * 2.7)
+
+    if image.format == 'GIF':
+        return int(pixels * 10.6)
+
+    return 0
+
 
 def _detect_extension(content: bytes, image_stream: io.BytesIO) -> tuple[str, str | None]:
     """
@@ -247,7 +293,14 @@ class ImageProcessor:
                 # --- LARGE IMAGE: Delegate to pyvips (shrink-on-load, ~2-5MB RAM) ---
                 if total_pixels > LARGE_IMAGE_THRESHOLD:
                     logger.info(f"Large image detected [{_log_context}] ({width}x{height} = {total_pixels} px, format={original_format}). Using pyvips shrink-on-load.")
+                    decode_memory = estimate_decode_memory(image)
                     image.close()
+                    if decode_memory > MAX_DECODE_MEMORY:
+                        # Raised before decoding: the caller reports this image and goes on with the others
+                        raise ValueError(
+                            f"Image too large to decode: {width}x{height} {original_format} needs about "
+                            f"{decode_memory // 2**20} MB, limit {MAX_DECODE_MEMORY // 2**20} MB"
+                        )
                     return self._process_with_vips_internal(content, original_format, output_main_dir, output_thumb_dir, filename, _log_context=_log_context)
 
                 # NOTE (M1): The "draft mode" JPEG optimisation that was here

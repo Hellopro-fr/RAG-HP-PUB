@@ -130,6 +130,7 @@ class LogoConsumer:
         - Succes (result dict) -> ACK
         - Erreur douce / None (erreur enregistree dans errors_logo.json) -> ACK
         - Exception non catchee -> NACK (requeue=False) -> retry via DLX
+        - Message redelivered (livraison precedente jamais acquittee) -> meme chemin, sans traitement
         - MAX_RETRIES depasse -> DLQ puis ACK
         """
         key = "unknown"
@@ -148,6 +149,12 @@ class LogoConsumer:
                 domain,
                 url_logo,
             )
+
+            # A970 : message rendu par RabbitMQ apres la mort d'un conteneur (memoire, redeploiement).
+            # Le traiter sur-le-champ le ferait tourner sans fin s'il est la cause : il compte comme un
+            # essai rate et passe par la file de retry, puis par la DLQ apres MAX_RETRIES.
+            if message.redelivered:
+                raise RuntimeError("message redelivered: its previous delivery was never acknowledged")
 
             result = await self.downloader.process_logo_download(data)
 

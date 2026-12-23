@@ -136,6 +136,7 @@ class PageImageConsumer:
         - Erreur douce / None (erreur enregistrée dans errors_pages.json) → ACK
           (process_page_image gère déjà l'erreur en interne)
         - Exception non catchée → NACK (requeue=False) → retry via DLX
+        - Message redelivered (livraison précédente jamais acquittée) → même chemin, sans traitement
         - MAX_RETRIES dépassé → DLQ puis ACK
         """
         id_image_isi = "unknown"
@@ -154,6 +155,12 @@ class PageImageConsumer:
                 domain,
                 url_image,
             )
+
+            # A970 : message rendu par RabbitMQ apres la mort d'un conteneur (memoire, redeploiement).
+            # Le traiter sur-le-champ le ferait tourner sans fin s'il est la cause : il compte comme un
+            # essai rate et passe par la file de retry, puis par la DLQ apres MAX_RETRIES.
+            if message.redelivered:
+                raise RuntimeError("message redelivered: its previous delivery was never acknowledged")
 
             result = await self.downloader.process_page_image(data)
 

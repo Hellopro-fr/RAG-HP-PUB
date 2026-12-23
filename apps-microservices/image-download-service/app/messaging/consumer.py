@@ -129,6 +129,12 @@ class Consumer:
                 await message.ack()
                 return
             
+            # A970 : message rendu par RabbitMQ apres la mort d'un conteneur (memoire, redeploiement).
+            # Le traiter sur-le-champ le ferait tourner sans fin s'il est la cause : il compte comme un
+            # essai rate et passe par la file de retry, puis par la DLQ apres MAX_RETRIES.
+            if message.redelivered:
+                raise RuntimeError("message redelivered: its previous delivery was never acknowledged")
+
             logger.info(f"🔄 Processing product {product_id} (Source: {source})")
             
             # Appel async natif - pas besoin de wrapper synchrone !
