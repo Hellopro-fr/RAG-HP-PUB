@@ -189,3 +189,29 @@ def test_url_and_variant_delete_milvus_exception_resets_collection():
 
     assert excinfo.value is original
     assert crud.collection is None  # forces reconnection on next call
+
+
+def test_get_website_by_url_returns_date_ajout():
+    crud = _make_crud()
+    url = "https://www.joskin.com/fr/equipement/cobra2/epandage"
+    rows = [{"id": 1, "page_type": "listing_produit", "date_ajout": "2026-12-17T14:44:43.049205"}]
+    crud.collection.query.return_value = rows
+
+    result = crud.get_website(url=url, page_type="lookup", domaine="joskin.com")
+
+    _, kwargs = crud.collection.query.call_args
+    assert kwargs["expr"] == f'url == "{url}"'
+    # website-processor-service reuses a known page type only if set after its CUTOFF (A941)
+    assert kwargs["output_fields"] == ["id", "page_type", "date_ajout"]
+    assert result == {"status": "success", "data": rows}
+
+
+def test_get_website_header_lookup_unchanged():
+    crud = _make_crud()
+    crud.collection.query.return_value = []
+
+    crud.get_website(url="https://ex.fr/", page_type="header", domaine="ex.fr")
+
+    _, kwargs = crud.collection.query.call_args
+    assert kwargs["expr"] == 'domaine == "ex.fr" && page_type == "header"'
+    assert kwargs["output_fields"] == ["id"]

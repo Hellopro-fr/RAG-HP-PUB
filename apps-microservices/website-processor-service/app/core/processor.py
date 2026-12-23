@@ -2,6 +2,7 @@ import json
 import time
 import logging
 import tldextract
+from datetime import datetime, timezone
 
 from bs4 import BeautifulSoup
 
@@ -16,28 +17,81 @@ logger = logging.getLogger(__name__)
 # Global Redis Manager instance
 redis_manager = RedisManager()
 
+# Un type de page posé avant le correctif A831 des pages sans <main> (PR 972, déployée le
+# 2026-12-17 à 13:44:20 UTC) a été choisi sur un texte incomplet : il n'est pas repris (A941).
+# UTC sans fuseau, comme date_ajout (insert_website : datetime.now().isoformat()).
+CUTOFF = datetime(2026, 12, 17, 14, 30, 0)
+
 def get_domain_from_url(url: str) -> str:
     """Extracts the registered domain (e.g., 'google.com') from a URL."""
     if not url: return "unknown"
     extracted = tldextract.extract(url)
     return f"{extracted.domain}.{extracted.suffix}"
 
+def _parse_date_ajout(value) -> datetime | None:
+    """date_ajout d'une ligne siteweb_2, en UTC sans fuseau. None si vide ou illisible."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        date_ajout = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if date_ajout.tzinfo is not None:
+        date_ajout = date_ajout.astimezone(timezone.utc).replace(tzinfo=None)
+    return date_ajout
+
+def _page_type_after_cutoff(url: str, rows: list[dict]) -> str | None:
+    """
+    Rend le page_type de la ligne de page la plus récente de l'URL, s'il a été posé après CUTOFF.
+
+    Les lignes header et footer sont écartées d'abord : l'en-tête et le pied du site sont
+    rangés sous l'URL d'une vraie page, et insérés après elle. Une ligne de page à la
+    date_ajout vide ou illisible rend None : on ne sait plus laquelle est la plus récente.
+    """
+    page_rows = [row for row in rows or [] if row.get("page_type") not in ["header", "footer"]]
+    if not page_rows:
+        return None
+
+    dated_rows = [(_parse_date_ajout(row.get("date_ajout")), row) for row in page_rows]
+    if any(date_ajout is None for date_ajout, _ in dated_rows):
+        logger.warning(f"[{url}] - date_ajout vide ou illisible, reclassement.")
+        return None
+
+    date_ajout, row = max(dated_rows, key=lambda dated_row: dated_row[0])
+    existing_page_type = row.get("page_type")
+    if not existing_page_type:
+        return None
+    if date_ajout <= CUTOFF:
+        logger.info(
+            f"[{url}] - type antérieur au correctif, reclassement : "
+            f"'{existing_page_type}', date_ajout {row.get('date_ajout')}"
+        )
+        return None
+
+    logger.info(
+        f"[{url}] - ⚡ Bypass: Classification existante trouvée: '{existing_page_type}' "
+        f"(date_ajout {row.get('date_ajout')})"
+    )
+    return existing_page_type
+
 def _check_existing_classification(url: str, domaine: str) -> str | None:
     """
     Vérifie si l'URL existe déjà dans la base vectorielle (Milvus) et récupère son page_type.
     Utilisé pour le bypass du template-llm-service : si la page est déjà classifiée,
     on réutilise la classification existante au lieu de refaire un appel LLM.
+    Seul un type posé après CUTOFF est repris (A941, voir _page_type_after_cutoff).
 
-    Note: L'import de MilvusWebsiteCrud est fait en lazy car pymilvus n'est pas
-    installé dans le conteneur website-processor-service. Si le module est absent,
-    le bypass est simplement désactivé et la page suit le flux normal.
+    Note: L'import de MilvusWebsiteCrud est fait en lazy : si pymilvus manque (il est
+    dans l'image depuis le 2026-03-05), le bypass est simplement désactivé et la page
+    suit le flux normal. Même effet sans les variables ZILLIZ_* : MilvusWebsiteCrud()
+    lève une erreur, attrapée plus bas.
 
     Args:
         url: L'URL de la page web.
         domaine: Le domaine extrait de l'URL.
 
     Returns:
-        Le page_type existant (str) si trouvé, None sinon.
+        Le page_type existant (str) si trouvé et posé après CUTOFF, None sinon.
     """
     try:
         from common_utils.database.MilvusWebsiteCrud import MilvusWebsiteCrud
@@ -52,13 +106,7 @@ def _check_existing_classification(url: str, domaine: str) -> str | None:
         res = base_vectorielle.get_website(url=url, page_type="lookup", domaine=domaine)
         
         if res and res.get("status") == "success":
-            data = res.get("data", [])
-            if data and len(data) > 0:
-                # Récupérer le page_type du premier résultat
-                existing_page_type = data[0].get("page_type")
-                if existing_page_type and existing_page_type not in ["header", "footer"]:
-                    logger.info(f"[{url}] - ⚡ Bypass: Classification existante trouvée: '{existing_page_type}'")
-                    return existing_page_type
+            return _page_type_after_cutoff(url, res.get("data", []))
 
     except Exception as e:
         # En cas d'erreur, on ne bloque pas le flux normal.

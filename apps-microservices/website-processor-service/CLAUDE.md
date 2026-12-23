@@ -12,7 +12,7 @@ Extracts and cleans web page content using Trafilatura/Go-Trafilatura/Boilerpy3 
 ## Build / Run
 
 - **Build**: `docker build -f Dockerfile -t website-processor-service .` (from repo root)
-- **Run**: Docker; requires `RABBITMQ_URL`, Redis connection. Prometheus metrics on port 8530
+- **Run**: Docker; requires `RABBITMQ_URL`, Redis connection. Prometheus metrics on port 8530. The bypass also reads `ZILLIZ_URI`, `ZILLIZ_PORT`, `ZILLIZ_USER`, `ZILLIZ_PASSWORD` (same values as `website-database-qdrant-service`): without them every page goes to template-llm-service, and the log says `Bypass check échoué (non-bloquant): Zilliz Cloud URI and Port and User and Password must be set` (A941)
 - **Tests**: `pytest tests/` (conftest aliases `website_processor_service` -> `app/` to match the Docker copy path). Needs `pytest-asyncio` and `fakeredis[lua]`
 
 ## Folder Structure
@@ -46,7 +46,7 @@ requirements.txt
 - Repeated line = seen on at least 2 of the site's reference pages. Reference pages: the last complete header/footer batch (3 pages), then the next different pages without `<main>`, 5 at most. Redis key `reference_pages:<domain>`: hashes of the lines only, 7 days. An error there is logged and never loses a page: it just keeps its menus
 - Deeply nested DOMs: `main.py` raises `sys.setrecursionlimit(20000)`; residual `RecursionError` is classified PERMANENT in the consumer (straight to DLQ, no retry burn) and `_md_safe` in common-utils degrades markdownify failures to empty extraction
 - Headers/footers buffered in Redis, processed as batch via HeaderFooterExtractor
-- Bypass: if page already classified in Milvus, skip template-llm-service
+- Bypass: if page already classified in Milvus, skip template-llm-service. Only a type set after `CUTOFF` (2026-12-17T14:30 UTC, after the A831 fix) is reused: the URL's header/footer rows are set aside, then its most recent page row decides by `date_ajout` (UTC). Older, empty or unreadable date: the page goes to template-llm-service, log `type antérieur au correctif, reclassement` or `date_ajout vide ou illisible` (A941)
 - Routes dynamically: unclassified pages -> templating; classified -> embedding
 
 ## Dependencies on Other Services
