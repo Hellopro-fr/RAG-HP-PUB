@@ -1402,6 +1402,19 @@ None of the three fetches, so none produces a dataset row, a `redirected` line o
 `deleted` line. Left as-is, the BO sees the variant as an orphan and its
 "active orphans retained" filter keeps the fiche alive forever.
 
+**Never collapsed: `CONTENT_ID_PARAMS`** (`urlBase.ts`, today `page_id`). A WordPress "plain" link
+`/?page_id=328` minus its param is the homepage, always seen first, so the filter dropped every
+such link although it redirects to a real page: a site whose product links are all `?page_id=N`
+ended with 0 products (A933, 2026-12). `filterParamCollapseTarget` skips those keys and
+`variantSignature` ignores them, so they do not fill the facet cap either; a real filter on top
+(`?page_id=5&orderby=price`) still collapses onto `?page_id=5`. WordPress `p` was already covered
+by `PAGINATION_PARAMS`. `canonicalBase` is unchanged: it merges only rows of identical content.
+`LIST_PAGE_PARAMS` (`product-page`, `pg`, `sf_paged`) gets the same treatment: list pages 2, 3…
+named by a plugin were dropped as filters of page 1, and products present only there were never
+opened. Add a name there once a crawl log shows it dropped on a product list
+(`[filter-on-seen]` lines), not by pattern. More list pages means a larger queue: a site near
+`queuelimit` can now stop on `limitQueue`.
+
 `collapsed_seen_base.jsonl` (in `storage/datasets/update-{domain}/`, update mode only)
 declares those collapses so the BO can retire the fiche. **Admission criterion: the base
 was crawled.** `origin === 'filter_on_seen'` only.

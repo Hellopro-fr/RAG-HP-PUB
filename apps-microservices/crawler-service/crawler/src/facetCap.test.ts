@@ -31,3 +31,18 @@ test("recordVariant dedups identical signatures + ignores no-query urls", () => 
     recordVariant(m, "https://x.fr/c/");
     assert.equal(m.get("https://x.fr/c/")!.size, 1);
 });
+test("a WordPress ?page_id=N is not a facet variant: never recorded, never capped", () => {
+    const m = new Map<string, Set<string>>();
+    for (let i = 1; i <= 40; i++) recordVariant(m, `https://x.fr/?page_id=${i}`);
+    assert.equal(m.get("https://x.fr/")?.size ?? 0, 0);
+    recordVariant(m, "https://x.fr/?min_price=1");
+    recordVariant(m, "https://x.fr/?min_price=2");
+    assert.equal(isOverCap(m, "https://x.fr/?page_id=41", 2), false);
+    assert.equal(isOverCap(m, "https://x.fr/?page_id=41&min_price=3", 2), true);
+    assert.equal(isOverCap(m, "https://x.fr/?min_price=3", 2), true);
+});
+test("plugin-named list pages do not count as facet variants", () => {
+    assert.equal(variantSignature("https://x.fr/c/?product-page=2"), "");
+    assert.equal(variantSignature("https://x.fr/c/?pg=124"), "");
+    assert.equal(variantSignature("https://x.fr/c/?sf_paged=7&min_price=1"), "min_price=1");
+});

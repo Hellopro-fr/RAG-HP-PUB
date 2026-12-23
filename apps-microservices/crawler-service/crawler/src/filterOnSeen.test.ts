@@ -47,3 +47,22 @@ test("isFilterParam agrees with filterParamCollapseTarget", () => {
         assert.equal(isFilterParam(u, seen), filterParamCollapseTarget(u, seen) !== null);
     }
 });
+test("filterParamCollapseTarget: a WordPress ?page_id=N link is a page, not a filter", () => {
+    const s = new Set<string>([ baseKeyAbsent("https://x.fr/"), baseKeyAbsent("https://x.fr/?page_id=5") ]);
+    assert.equal(filterParamCollapseTarget("https://x.fr/?page_id=328", s), null);
+    assert.equal(filterParamCollapseTarget("https://x.fr/?PAGE_ID=328", s), null);
+    // A real filter on top of a page_id still collapses onto that page, never onto the homepage.
+    assert.equal(
+        filterParamCollapseTarget("https://x.fr/?page_id=5&orderby=price", s),
+        baseKeyAbsent("https://x.fr/?page_id=5"),
+    );
+});
+test("filterParamCollapseTarget: plugin-named list pages (product-page, pg, sf_paged) are pagination", () => {
+    const s = new Set<string>([ baseKeyAbsent("https://x.fr/c/"), baseKeyAbsent("https://x.fr/c/?pg=2") ]);
+    for (const q of ["product-page=2", "pg=124", "sf_paged=7", "PG=3"]) {
+        assert.equal(filterParamCollapseTarget(`https://x.fr/c/?${q}`, s), null, q);
+    }
+    // Still filters: a page size, a sort on top of a list page.
+    assert.equal(filterParamCollapseTarget("https://x.fr/c/?products-per-page=12", s), baseKeyAbsent("https://x.fr/c/"));
+    assert.equal(filterParamCollapseTarget("https://x.fr/c/?pg=2&orderby=price", s), baseKeyAbsent("https://x.fr/c/?pg=2"));
+});

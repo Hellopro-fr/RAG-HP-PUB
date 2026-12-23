@@ -5,6 +5,29 @@
 export const PAGINATION_PARAMS = ["page", "p", "paged", "start", "offset"];
 
 /**
+ * Query keys whose VALUE names the page itself, not a view of it: WordPress "plain" links
+ * (`/?page_id=328`). Dropping one yields the homepage, a different page, so these keys are never
+ * a filter (`filterOnSeen`) nor a facet variant (`variantSignature`).
+ *
+ * Kept apart from PAGINATION_PARAMS because `canonicalBase` gives that list its own meaning.
+ */
+export const CONTENT_ID_PARAMS: readonly string[] = ["page_id"];
+
+/**
+ * List pages 2, 3… under a plugin's own name: WooCommerce shortcode (`product-page`), Search &
+ * Filter (`sf_paged`), and `pg`. Same treatment as PAGINATION_PARAMS in the filter and the facet
+ * cap. Kept out of PAGINATION_PARAMS so that `canonicalBase` can still merge a page 2 that is
+ * identical to page 1.
+ *
+ * Explicit names, not a `*page*` pattern: `products-per-page` is a view, and paging widgets
+ * inside a product page (`iPage`) would add copies of that product.
+ */
+export const LIST_PAGE_PARAMS: readonly string[] = ["product-page", "pg", "sf_paged"];
+
+/** Params that lead to other content: never a filter, never a facet variant. */
+export const NON_FILTER_PARAMS: readonly string[] = [...PAGINATION_PARAMS, ...CONTENT_ID_PARAMS, ...LIST_PAGE_PARAMS];
+
+/**
  * The query keys `DetectionLangueClient.extractLanguageQueryParam` can elect — hence the exact
  * set the `?lang=fr` propagation can inject, and the set the `?`-machinery must never remove:
  * stripping one mid-crawl undoes the propagation on the session-i18n sites it rescues.
@@ -29,11 +52,11 @@ export const pathBaseKey = (url: string): string => {
     try { const u = new URL(url); return u.origin + u.pathname; } catch { return url; }
 };
 
-/** Sorted query string, pagination params removed. Parse-fail -> "". */
+/** Sorted query string, pagination and content-id params removed. Parse-fail -> "". */
 export const variantSignature = (url: string): string => {
     try {
         const u = new URL(url);
-        for (const p of PAGINATION_PARAMS) u.searchParams.delete(p);
+        for (const p of NON_FILTER_PARAMS) u.searchParams.delete(p);
         u.searchParams.sort();
         return u.searchParams.toString();
     } catch { return ""; }
