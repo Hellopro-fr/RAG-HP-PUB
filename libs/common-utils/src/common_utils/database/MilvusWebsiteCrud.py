@@ -609,7 +609,8 @@ class MilvusWebsiteCrud:
                 )
                 result = self.collection.query(
                     expr=f'url == "{url}"',
-                    output_fields=["id", "page_type"],
+                    # date_ajout : website-processor-service ne reprend qu'un type récent (A941)
+                    output_fields=["id", "page_type", "date_ajout"],
                     timeout=20,
                     consistency_level="Bounded",
                 )
