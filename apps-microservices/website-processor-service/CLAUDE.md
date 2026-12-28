@@ -23,7 +23,7 @@ app/
   core/
     processor.py         # process_website_data_for_embedding() - 3-tier extraction fallback
     redis_manager.py     # Header/footer batch buffering + reference pages of each site, in Redis
-    exceptions.py        # BatchProcessingError
+    exceptions.py        # BatchProcessingError, PiegeAntiRobotError
   messaging/
     consumer.py          # Async consumer with DLQ, retry, batch error resurrection
     publisher.py         # Async publisher, routes to templating or embedding
@@ -41,6 +41,7 @@ requirements.txt
 
 ## Conventions
 
+- Hacked-site guard, first step for every message (page, header, footer): a fake anti-robot check (Windows key + X or R, AND Ctrl + V, searched in the HTML without its tags, `_piege_antirobot`) raises `PiegeAntiRobotError` (a ValueError: straight to DLQ, nothing published, nothing buffered in Redis, the previous text stays in siteweb_2). DLQ screen filter: `error_reason:"PiegeAntiRobotError"`; log `Piège anti-robot détecté`. No switch: a false alarm is undone by a revert PR, then "Re-queue All Matching" (A964)
 - Extraction cascade: Trafilatura Python -> Go-Trafilatura -> Boilerpy3 (3 retries each)
 - First step of the cascade, by page: with `<main>`, its content; without, all of Boilerpy3's text minus the lines repeated across the site (menus, footer), and Trafilatura only if Boilerpy3 gives nothing (A831)
 - Repeated line = seen on at least 2 of the site's reference pages. Reference pages: the last complete header/footer batch (3 pages), then the next different pages without `<main>`, 5 at most. Redis key `reference_pages:<domain>`: hashes of the lines only, 7 days. An error there is logged and never loses a page: it just keeps its menus

@@ -1,8 +1,10 @@
 import json
+import re
 import time
 import logging
 import tldextract
 from datetime import datetime, timezone
+from html import unescape
 
 from bs4 import BeautifulSoup
 
@@ -10,7 +12,7 @@ from common_utils.autres.CollectionName import CollectionName
 from common_utils.cleaner.TrafilaturaCleaning import TrafilaturaHp
 from common_utils.extractor.HeaderFooterExtractor import HeaderFooterExtractor
 from website_processor_service.core.redis_manager import RedisManager
-from website_processor_service.core.exceptions import BatchProcessingError
+from website_processor_service.core.exceptions import BatchProcessingError, PiegeAntiRobotError
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,16 @@ redis_manager = RedisManager()
 # 2026-12-17 à 13:44:20 UTC) a été choisi sur un texte incomplet : il n'est pas repris (A941).
 # UTC sans fuseau, comme date_ajout (insert_website : datetime.now().isoformat()).
 CUTOFF = datetime(2026, 12, 17, 14, 30, 0)
+
+# Faux contrôle anti-robot d'un site piraté (A964) : la touche Windows avec X ou R, ET Ctrl + V,
+# dans la même page. Cherché dans le HTML sans ses balises : les touches y sont souvent dans des
+# <kbd> ou des <b>. Le texte du piège est une donnée : il n'est jamais suivi.
+_PIEGE_TOUCHE = re.compile(r'\bwin(?:dows)?(?:\s+(?:key|button|logo))*[\s*_`⊞]*\+[\s*_`]*[xr]\b', re.IGNORECASE)
+_PIEGE_COLLER = re.compile(r'\bctrl[\s*_`]*\+[\s*_`]*v\b', re.IGNORECASE)
+_BALISE = re.compile(r'<[^>]*>')
+# Motif fixe, sans l'adresse (elle est dans le message) : une seule ligne dans « Erreurs uniques ».
+PIEGE_MOTIF = ("Page piégée (faux contrôle anti-robot : touche Windows + X ou R, et Ctrl + V) : "
+               "non indexée, ancien texte gardé dans siteweb_2")
 
 def get_domain_from_url(url: str) -> str:
     """Extracts the registered domain (e.g., 'google.com') from a URL."""
@@ -142,6 +154,21 @@ def _find_repeated_lines(domain: str, url: str, line_keys: set[str]) -> set[str]
         logger.error(f"[{url}] - Repeated lines not searched, page kept whole: {e}")
         return set()
 
+def _piege_antirobot(html_page) -> tuple[str, str] | None:
+    """
+    Rend les deux fragments trouvés (touche Windows, Ctrl + V), 30 caractères au plus chacun,
+    si la page porte le faux contrôle anti-robot ; sinon None (A964). Le texte sans balises
+    n'est calculé que si le HTML contient « ctrl ».
+    """
+    if not isinstance(html_page, str) or "ctrl" not in html_page.lower():
+        return None
+    texte = unescape(_BALISE.sub(" ", html_page))
+    touche = _PIEGE_TOUCHE.search(texte)
+    coller = _PIEGE_COLLER.search(texte) if touche else None
+    if not coller:
+        return None
+    return " ".join(touche.group(0).split())[:30], " ".join(coller.group(0).split())[:30]
+
 def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") -> dict:
     """
     Prend un dictionnaire de produit, le nettoie et prépare le message
@@ -149,6 +176,7 @@ def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") 
 
     Retourne : Un dictionnaire prêt à être publié, ou message avec status='PENDING'.
     Raises : BatchProcessingError si l'extraction batch échoue (pour DLQ).
+             PiegeAntiRobotError si la page porte un faux contrôle anti-robot (DLQ, A964).
     """
     # Étape 0: Initialisation
     output_message = {}
@@ -161,6 +189,13 @@ def process_website_data_for_embedding(website_data: dict, bdd: str = "qdrant") 
     # Étape 1: Vérifier les données d'entrée
     if not isinstance(website_data, dict):
         raise ValueError("Les données doivent être un dictionnaire.")
+
+    # Étape 1 bis: page piégée (faux contrôle anti-robot), refusée avant la mise en attente
+    # Redis et avant l'indexation : l'ancien texte reste dans siteweb_2 (A964)
+    piege = _piege_antirobot(website_data.get("text", ""))
+    if piege:
+        logger.warning(f"[{url}] - Piège anti-robot détecté ({piege[0]} ; {piege[1]}) : page refusée.")
+        raise PiegeAntiRobotError(PIEGE_MOTIF)
     
     # Étape 2: HEADER / FOOTER TREATMENT (New Logic)
     if page_type in ["header", "footer"]:
