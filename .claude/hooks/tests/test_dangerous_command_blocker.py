@@ -8,9 +8,12 @@ this file: legitimate paths being refused (worktrees, /tmp, quoted patterns in a
 commit message) and the real catastrophic form slipping through (`rm -r -f /`).
 """
 import importlib.util
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "dangerous-command-blocker.py")
@@ -156,4 +159,118 @@ for command, expected in CASES:
         print(f"FAIL: {command!r} -> got {got!r}, expected {expected!r}")
 
 print(f"\n{len(CASES) - failures}/{len(CASES)} passed")
+# --- Level 1-ter: git commands that discard uncommitted work (A982) ---
+KINDS = {'/main': 'main', '/wt': 'worktree', '/tmp-repo': 'temp', '/nowhere': 'none'}
+
+
+def fake_kind(directory):
+    if directory is None:
+        return 'unknown'
+    return KINDS.get(re.sub(r'^[A-Za-z]:', '', directory).replace('\\', '/'), 'none')
+
+
+DISCARD_CASES = [
+    # (command, cwd, expected)
+    ("git reset --hard", "/main", "deny"),
+    ("git reset --hard origin/master", "/main", "deny"),
+    ("git status && git reset --hard HEAD", "/main", "deny"),
+    ("git fetch\ngit reset --hard HEAD", "/main", "deny"),
+    ("timeout 20 git reset --hard", "/main", "deny"),
+    ("GIT_TRACE=1 git -c core.autocrlf=false reset --hard", "/main", "deny"),
+    ("git checkout .", "/main", "deny"),
+    ("git checkout -- .", "/main", "deny"),
+    ("git checkout HEAD -- .", "/main", "deny"),
+    ("git restore .", "/main", "deny"),
+    ("git restore --staged --worktree .", "/main", "deny"),
+    ("git stash drop", "/main", "deny"),
+    ("git stash clear", "/main", "deny"),
+    # the stash is common to all worktrees
+    ("git stash drop stash@{0}", "/wt", "deny"),
+    # the target, not the session directory, decides
+    ("git -C /main reset --hard", "/wt", "deny"),
+    ("cd /main && git reset --hard", "/wt", "deny"),
+    ("(cd /wt && git status); git reset --hard", "/main", "deny"),
+    ("cd \"$W\" && git reset --hard", "/main", "deny"),
+    # a variable set in the same command is read; an unknown one is refused
+    ("W=/main; git -C \"$W\" reset --hard", "/wt", "deny"),
+    ("W=$(mktemp -d); cd $W && git reset --hard", "/main", "deny"),
+    ("W=/wt; cd \"$W\" && git reset --hard", "/main", None),
+    ("B=/; W=${B}wt\ngit -C $W checkout -q -- .", "/main", None),
+    ("bash <<'EOF'\ngit reset --hard\nEOF", "/main", "deny"),
+    # allowed: linked worktree, throwaway repo, no repo
+    ("git reset --hard features/poc", "/wt", None),
+    ("git checkout .", "/wt", None),
+    ("git -C /wt reset --hard features/poc", "/main", None),
+    ("git -C '/wt' reset --hard", "/main", None),
+    ("cd /wt && git reset --hard", "/main", None),
+    ("( cd /wt && git reset --hard )", "/main", None),
+    ("cd /tmp-repo && git stash drop", "/main", None),
+    ("git reset --hard", "/nowhere", None),
+    # allowed: nothing uncommitted is lost
+    ("git reset HEAD file.php", "/main", None),
+    ("git reset --soft HEAD~1", "/main", None),
+    ("git checkout master", "/main", None),
+    ("git checkout -b feature", "/main", None),
+    ("git restore --staged .", "/main", None),
+    ("git stash", "/main", None),
+    ("git stash pop", "/main", None),
+    # named paths: warn, never refuse (documented procedures)
+    ("git checkout -- BO/a.php BO/b.php", "/main", "warn"),
+    ("git checkout HEAD -- BO/a.php", "/main", "warn"),
+    ("git restore BO/a.php", "/main", "warn"),
+    ("git checkout -- BO/a.php", "/wt", None),
+    # a refusal wins over an earlier warning
+    ("git checkout -- a.php; git reset --hard", "/main", "deny"),
+    # a command that only MENTIONS the string
+    ("grep -rnE 'stash drop|git reset --hard|git checkout .' docs/", "/main", None),
+    ("echo \"a; git reset --hard\"", "/main", None),
+    ("cat > note.md <<'EOF'\ngit reset --hard\nEOF", "/main", None),
+    ("git log --grep='git reset --hard'", "/main", None),
+]
+
+discard_failures = 0
+for command, cwd, expected in DISCARD_CASES:
+    got = blocker.discard_verdict(command, cwd, fake_kind)[0]
+    if got != expected:
+        discard_failures += 1
+        print(f"FAIL: {command!r} in {cwd} -> got {got!r}, expected {expected!r}")
+print(f"{len(DISCARD_CASES) - discard_failures}/{len(DISCARD_CASES)} discard cases passed")
+
+# checkout_kind on real directories, then main() end to end
+with tempfile.TemporaryDirectory() as root:
+    os.makedirs(os.path.join(root, 'repo', '.git'))
+    os.makedirs(os.path.join(root, 'repo', 'sub'))
+    os.makedirs(os.path.join(root, 'linked'))
+    os.makedirs(os.path.join(root, 'banc_selecteurs_data', 'x', '.git'))
+    open(os.path.join(root, 'linked', '.git'), 'w').close()
+    kinds = [blocker.checkout_kind(os.path.join(root, 'repo', 'sub')),
+             blocker.checkout_kind(os.path.join(root, 'linked')),
+             blocker.checkout_kind(None)]
+    real_temp = tempfile.gettempdir
+    tempfile.gettempdir = lambda: os.path.join(root, 'elsewhere')
+    kinds.append(blocker.checkout_kind(os.path.join(root, 'repo', 'sub')))
+    kinds.append(blocker.checkout_kind(os.path.join(root, 'banc_selecteurs_data', 'x')))
+    tempfile.gettempdir = real_temp
+    if kinds != ['temp', 'worktree', 'unknown', 'main', 'temp']:
+        discard_failures += 1
+        print(f"FAIL: checkout_kind -> {kinds}")
+
+    def run_hook(command, cwd):
+        env = dict(os.environ, TMP=os.path.join(root, 'linked'), TEMP=os.path.join(root, 'linked'),
+                   TMPDIR=os.path.join(root, 'linked'))
+        return subprocess.run([sys.executable, SPEC.origin], env=env, capture_output=True, text=True,
+                              input=json.dumps({'cwd': cwd, 'tool_input': {'command': command}}))
+
+    repo, linked = os.path.join(root, 'repo'), os.path.join(root, 'linked')
+    denied = run_hook('git reset --hard', repo)
+    warned = run_hook('git checkout -- a.php', repo)
+    allowed = run_hook('git reset --hard', linked)
+    for name, ok in [('deny', denied.returncode == 2 and '"deny"' in denied.stdout),
+                     ('warn', warned.returncode == 0 and 'additionalContext' in warned.stdout),
+                     ('allow', allowed.returncode == 0 and allowed.stdout == '')]:
+        if not ok:
+            discard_failures += 1
+            print(f"FAIL: main() end to end, {name}")
+failures += discard_failures
+
 sys.exit(1 if failures else 0)
